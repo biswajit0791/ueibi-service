@@ -271,7 +271,7 @@ export async function listLeaveRequests(req, res, next) {
     if (!parsedQuery.success) {
       return res.status(400).json({ error: 'Validation failed', details: parsedQuery.error.issues });
     }
-    const { scope, status, leaveTypeId, requestType, page, limit } = parsedQuery.data;
+    const { scope, status, leaveTypeId, requestType, month, year, page, limit } = parsedQuery.data;
 
     const result = await leaveService.listRequests({
       tenantId: req.tenantId,
@@ -280,6 +280,8 @@ export async function listLeaveRequests(req, res, next) {
       statusFilter: status,
       leaveTypeId,
       requestType,
+      month,
+      year,
       page,
       limit,
     });
