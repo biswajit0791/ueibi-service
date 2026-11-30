@@ -132,6 +132,8 @@ export const listLeaveRequestsQuerySchema = z.object({
   status: z.string().max(50).optional(),
   leaveTypeId: z.string().max(100).optional(),
   requestType: z.enum(['LEAVE', 'WFH']).optional(),
+  month: z.string().max(20).optional(),
+  year: z.coerce.number().int().min(2000).max(2100).optional(),
   page: z.coerce.number().int().min(1).optional(),
   limit: z.coerce.number().int().min(1).max(200).optional(),
 });

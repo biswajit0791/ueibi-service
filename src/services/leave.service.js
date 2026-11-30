@@ -195,6 +195,8 @@ export class LeaveService {
       hrComment: raw.hrComment || extraHrComment,
       hrActedAt: raw.hrActedAt || null,
       rejectionReason: raw.rejectionReason || null,
+      approvedById: raw.approvedById || null,
+      approvedBy: raw.approvedBy?.name || null,
       rejectedById: raw.rejectedById || null,
       rejectedAt: raw.rejectedAt || null,
       cancelledById: raw.cancelledById || null,
@@ -1646,7 +1648,7 @@ export class LeaveService {
   // 6. LIST LEAVE REQUESTS (Scoped by role & query)
   // ══════════════════════════════════════════════════════════════════════════════
 
-  async listRequests({ tenantId, user, scope = 'my', statusFilter = null, leaveTypeId = null, requestType = null, page = 1, limit = 50 }) {
+  async listRequests({ tenantId, user, scope = 'my', statusFilter = null, leaveTypeId = null, requestType = null, month = null, year = null, page = 1, limit = 50 }) {
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 50));
     const skip = (pageNum - 1) * limitNum;
@@ -1690,6 +1692,31 @@ export class LeaveService {
       where.requestType = requestType;
     }
 
+    // Optional date range / month filter (e.g., month = 'current', '2026-11', or month = 11 & year = 2026)
+    if (month && month !== 'ALL' && month !== 'all') {
+      const now = new Date();
+      let targetYear = year ? parseInt(year, 10) : now.getFullYear();
+      let targetMonth; // 0-indexed
+
+      if (month === 'current' || month === 'this-month') {
+        targetMonth = now.getMonth();
+        targetYear = now.getFullYear();
+      } else if (typeof month === 'string' && month.includes('-')) {
+        const parts = month.split('-');
+        targetYear = parseInt(parts[0], 10);
+        targetMonth = parseInt(parts[1], 10) - 1;
+      } else {
+        targetMonth = parseInt(month, 10) - 1;
+      }
+
+      if (!isNaN(targetMonth) && targetMonth >= 0 && targetMonth <= 11 && !isNaN(targetYear)) {
+        const startOfMonth = new Date(Date.UTC(targetYear, targetMonth, 1, 0, 0, 0));
+        const endOfMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0, 23, 59, 59, 999));
+        where.startDate = { lte: endOfMonth };
+        where.endDate = { gte: startOfMonth };
+      }
+    }
+
     const [items, total] = await Promise.all([
       prisma.leaveRequest.findMany({
         where,
@@ -1699,6 +1726,9 @@ export class LeaveService {
           },
           leaveType: {
             select: { id: true, name: true, code: true },
+          },
+          approvedBy: {
+            select: { id: true, name: true, email: true },
           },
         },
         orderBy: { createdAt: 'desc' },
