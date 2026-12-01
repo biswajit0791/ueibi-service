@@ -64,11 +64,18 @@ export function calculateLicenceBreakdown({
   }
 
   const stakeholderCount = Math.max(1, uniqueEmails.size);
+  const parsedQty = licenseQuantity !== undefined && licenseQuantity !== null && licenseQuantity !== ''
+    ? parseInt(licenseQuantity, 10)
+    : NaN;
+  const parsedAdd = additionalLicenses !== undefined && additionalLicenses !== null && additionalLicenses !== ''
+    ? parseInt(additionalLicenses, 10)
+    : NaN;
+
   let additional = 0;
-  if (additionalLicenses !== undefined && additionalLicenses !== null) {
-    additional = Math.max(0, parseInt(additionalLicenses, 10) || 0);
-  } else if (licenseQuantity !== undefined && licenseQuantity !== null) {
-    additional = Math.max(0, (parseInt(licenseQuantity, 10) || stakeholderCount) - stakeholderCount);
+  if (!Number.isNaN(parsedQty) && parsedQty > 0) {
+    additional = Math.max(0, parsedQty - stakeholderCount);
+  } else if (!Number.isNaN(parsedAdd) && parsedAdd >= 0) {
+    additional = parsedAdd;
   }
 
   const totalLicenses = stakeholderCount + additional;
@@ -127,20 +134,23 @@ export async function computeRegistrationPricing(params = {}, options = {}) {
     getRegistrationConfig('CURRENCY', 'INR'),
   ]);
 
-  const effectiveGstRate = taxEnabled ? gstRate : 0;
+  const effectiveTaxEnabled = Boolean(taxEnabled) && (options.gstEnabled !== false);
+  const effectiveGstRate = effectiveTaxEnabled ? gstRate : 0;
   const breakdown = calculateLicenceBreakdown(params);
   const totalLicenses = breakdown.totalLicenses;
+
+  const couponYears = Number(options.coupon?.subscriptionYears) > 0
+    ? Number(options.coupon.subscriptionYears)
+    : (Number(options.subscriptionYears) > 0 ? Number(options.subscriptionYears) : 1);
 
   const pricing = computePricing({
     quantity: totalLicenses,
     unitPrice,
     coupon: options.coupon || null,
     gstRate: effectiveGstRate,
+    years: couponYears,
   });
 
-  const couponYears = Number(options.coupon?.subscriptionYears) > 0
-    ? Number(options.coupon.subscriptionYears)
-    : 1;
   const basePaidMonths = options.termMonths || (couponYears * 12);
 
   // Resolve promotional extension benefits (Buy X Get Y Free)
@@ -171,7 +181,9 @@ export async function computeRegistrationPricing(params = {}, options = {}) {
       };
     } else {
       promo = {
-        id: options.coupon.id,
+        id: null,
+        sourceType: 'COUPON_PROMO',
+        couponId: options.coupon.id,
         name: `BDM Offer Promo (+${couponPromoMonths} Month${couponPromoMonths > 1 ? 's' : ''})`,
         code: options.coupon.code,
         paidMonths: basePaidMonths,
@@ -191,9 +203,13 @@ export async function computeRegistrationPricing(params = {}, options = {}) {
   return {
     ...breakdown,
     unitPrice: pricing.unitPrice,
+    years: couponYears,
+    subscriptionYears: couponYears,
+    baseAmount: pricing.subtotal,
     subtotalAmount: pricing.subtotal,
     discountAmount: pricing.discountAmount,
     taxableAmount: pricing.discountedSubtotal,
+    gstEnabled: effectiveTaxEnabled,
     gstRate: pricing.gstRate,
     gstAmount: pricing.gstAmount,
     totalAmount: pricing.total,

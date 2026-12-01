@@ -1,5 +1,7 @@
 export {
   normalizeDomain,
+  normalizeSubdomain,
+  validateSubdomainSyntax,
   emailDomain,
   domainMatchesEmail,
   validateCompanyName,

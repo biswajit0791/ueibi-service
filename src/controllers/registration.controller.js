@@ -20,6 +20,7 @@ import { getRegistrationConfig } from '../services/registrationConfig.service.js
 import { computeRegistrationPricing, calculateLicenceBreakdown } from '../services/licenceCalculation.service.js';
 import {
   validateDomainSyntax,
+  validateSubdomainSyntax,
   validateCompanyName,
   checkDomainMxRecords,
   validateOfficialEmailMatch,
@@ -29,14 +30,27 @@ import {
   otpVerifySchema,
   registrationSchema,
   validateDomainSchema,
+  validateSubdomainSchema,
   validateOfficialEmailSchema,
   publicPricingPreviewSchema,
+  validateCouponSchema,
+  saveDraftSchema,
 } from '../validations/registration.schema.js';
 
+async function resolveDraftRegistrationId(draftToken) {
+  if (!draftToken) return undefined;
+  const draft = await prisma.registrationDraft.findUnique({
+    where: { draftToken },
+    select: { registrationId: true },
+  });
+  return draft?.registrationId || undefined;
+}
+
 async function lookupCoupon(couponCode, context = {}) {
-  if (!couponCode) return { coupon: null, error: null };
+  if (!couponCode || !String(couponCode).trim()) {
+    return { coupon: null, error: 'Coupon code is required.' };
+  }
   const cleanCode = String(couponCode).trim();
-  if (!cleanCode) return { coupon: null, error: null };
 
   const coupon = await prisma.coupon.findFirst({
     where: {
@@ -47,12 +61,161 @@ async function lookupCoupon(couponCode, context = {}) {
     },
     include: {
       salesRep: {
-        select: { id: true, name: true, email: true, designation: true },
+        select: { id: true, name: true, email: true, designation: true, role: true, status: true, isDeleted: true },
       },
     },
   });
-  const error = couponValidationError(coupon, context);
-  return { coupon: error ? null : coupon, error };
+
+  const error = couponValidationError(coupon, {
+    ...context,
+    requireCompanyMatch: true,
+  });
+  if (error) {
+    return { coupon: null, error };
+  }
+
+  // Prevent cross-tenant / cross-registration replay of single-use / company-specific coupons
+  if (coupon.companyName || coupon.usageLimit === 1) {
+    const existingClaim = await prisma.companyRegistration.findFirst({
+      where: {
+        couponId: coupon.id,
+        status: { in: ['ACTIVE', 'PENDING_FINANCE_REVIEW', 'PENDING_CHEQUE_CONFIRMATION'] },
+        ...(context.excludeRegistrationId ? { id: { not: context.excludeRegistrationId } } : {}),
+      },
+      select: { id: true, status: true, companyName: true },
+    });
+    if (existingClaim) {
+      return {
+        coupon: null,
+        error:
+          existingClaim.status === 'ACTIVE'
+            ? 'This coupon has already been redeemed by an active organization.'
+            : 'This coupon is already reserved for another pending organization registration.',
+      };
+    }
+  }
+
+  return { coupon, error: null };
+}
+
+async function evaluateCouponAndPricing(payload) {
+  const {
+    draftToken,
+    companyName,
+    cmdEmail,
+    hrEmail,
+    hrNotRequired,
+    financeEmail,
+    financeNotRequired,
+    additionalLicenses,
+    licenseQuantity,
+    subscriptionYears,
+    gstEnabled,
+    autoPopulateFromCoupon,
+    couponCode,
+    promoCode,
+  } = payload;
+
+  const excludeRegistrationId = await resolveDraftRegistrationId(draftToken);
+  const preBreakdown = calculateLicenceBreakdown({
+    cmdEmail,
+    hrEmail,
+    hrNotRequired,
+    financeEmail,
+    financeNotRequired,
+    additionalLicenses,
+    licenseQuantity,
+  });
+
+  let effectiveLicenseQty = licenseQuantity;
+  let effectiveAdditionalLicenses = additionalLicenses;
+  let effectiveYears = subscriptionYears || 1;
+  let coupon = null;
+  let couponError = null;
+  let appliedOverrides = null;
+
+  if (couponCode && String(couponCode).trim()) {
+    const lookupCtx = autoPopulateFromCoupon
+      ? { companyName, excludeRegistrationId }
+      : { companyName, totalLicenses: preBreakdown.totalLicenses, excludeRegistrationId };
+
+    const resLookup = await lookupCoupon(couponCode, lookupCtx);
+    coupon = resLookup.coupon;
+    couponError = resLookup.error;
+
+    if (coupon) {
+      if (autoPopulateFromCoupon && coupon.totalLicenses && coupon.totalLicenses > 0) {
+        if (coupon.totalLicenses < preBreakdown.stakeholdersCount) {
+          couponError = `This coupon is for ${coupon.totalLicenses} license(s), but you registered ${preBreakdown.stakeholdersCount} unique stakeholder accounts.`;
+          coupon = null;
+        } else {
+          effectiveLicenseQty = coupon.totalLicenses;
+          effectiveAdditionalLicenses = undefined;
+        }
+      }
+      if (coupon && coupon.subscriptionYears && coupon.subscriptionYears > 0) {
+        effectiveYears = coupon.subscriptionYears;
+      }
+      if (coupon && autoPopulateFromCoupon) {
+        appliedOverrides = {
+          licenseQuantity: coupon.totalLicenses || null,
+          subscriptionYears: coupon.subscriptionYears || null,
+        };
+      }
+    }
+  } else {
+    couponError = 'Coupon code is required before workspace activation.';
+  }
+
+  const [minQty, maxQty] = await Promise.all([
+    getRegistrationConfig('MIN_LICENSE_QUANTITY', 1),
+    getRegistrationConfig('MAX_LICENSE_QUANTITY', 10000),
+  ]);
+
+  const pricing = await computeRegistrationPricing(
+    {
+      cmdEmail,
+      hrEmail,
+      hrNotRequired,
+      financeEmail,
+      financeNotRequired,
+      additionalLicenses: effectiveAdditionalLicenses,
+      licenseQuantity: effectiveLicenseQty,
+    },
+    {
+      coupon,
+      promoCode,
+      subscriptionYears: effectiveYears,
+      gstEnabled,
+    }
+  );
+
+  return {
+    ...pricing,
+    appliedOverrides,
+    valid: Boolean(coupon),
+    couponValid: Boolean(coupon),
+    couponRequired: true,
+    couponCode: coupon?.code || (couponCode ? String(couponCode).trim().toUpperCase() : null),
+    coupon: coupon
+      ? {
+          id: coupon.id,
+          code: coupon.code,
+          discountType: coupon.discountType,
+          discountValue: Number(coupon.discountValue),
+          bdmName: coupon.bdmName || coupon.salesRep?.name || null,
+          salesRepId: coupon.salesRepId || null,
+          companyName: coupon.companyName || null,
+          totalLicenses: coupon.totalLicenses || null,
+          subscriptionYears: coupon.subscriptionYears || null,
+          promoMonths: coupon.promoMonths || 0,
+        }
+      : null,
+    error: couponError,
+    couponError,
+    minQuantity: minQty,
+    maxQuantity: maxQty,
+  };
 }
 
 /**
@@ -64,77 +227,39 @@ export async function getPublicPricingPreview(req, res, next) {
     if (!parsed.success) {
       return res.status(400).json({ error: 'Validation failed', details: parsed.error.issues });
     }
-    const {
-      companyName,
-      cmdEmail,
-      hrEmail,
-      hrNotRequired,
-      financeEmail,
-      financeNotRequired,
-      additionalLicenses,
-      licenseQuantity,
-      couponCode,
-      promoCode,
-    } = parsed.data;
-
-    const breakdown = calculateLicenceBreakdown({
-      cmdEmail,
-      hrEmail,
-      hrNotRequired,
-      financeEmail,
-      financeNotRequired,
-      additionalLicenses,
-      licenseQuantity,
-    });
-
-    const { coupon, error: couponError } = await lookupCoupon(couponCode, {
-      companyName,
-      totalLicenses: breakdown.totalLicenses,
-    });
-
-    const [minQty, maxQty] = await Promise.all([
-      getRegistrationConfig('MIN_LICENSE_QUANTITY', 1),
-      getRegistrationConfig('MAX_LICENSE_QUANTITY', 10000),
-    ]);
-
-    const pricing = await computeRegistrationPricing(
-      {
-        cmdEmail,
-        hrEmail,
-        hrNotRequired,
-        financeEmail,
-        financeNotRequired,
-        additionalLicenses,
-        licenseQuantity,
-      },
-      { coupon, promoCode }
-    );
+    const result = await evaluateCouponAndPricing(parsed.data);
 
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+}
 
-    res.json({
-      ...pricing,
-      couponValid: Boolean(coupon),
-      couponCode: coupon?.code || (couponCode ? String(couponCode).trim().toUpperCase() : null),
-      coupon: coupon
-        ? {
-            id: coupon.id,
-            code: coupon.code,
-            discountType: coupon.discountType,
-            discountValue: Number(coupon.discountValue),
-            bdmName: coupon.bdmName || coupon.salesRep?.name || null,
-            salesRepId: coupon.salesRepId || null,
-            companyName: coupon.companyName || null,
-            totalLicenses: coupon.totalLicenses || null,
-            promoMonths: coupon.promoMonths || 0,
-          }
-        : null,
-      couponError,
-      minQuantity: minQty,
-      maxQuantity: maxQty,
+/**
+ * Real-time AJAX coupon validation for MOU registration (Step 3).
+ */
+export async function validateRegistrationCoupon(req, res, next) {
+  try {
+    const parsed = validateCouponSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        valid: false,
+        couponValid: false,
+        error: parsed.error.issues?.[0]?.message || 'Coupon code is required.',
+      });
+    }
+    const result = await evaluateCouponAndPricing({
+      ...parsed.data,
+      autoPopulateFromCoupon: parsed.data.autoPopulateFromCoupon !== false,
     });
+
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.json(result);
   } catch (err) {
     next(err);
   }
@@ -155,7 +280,7 @@ export async function validateCompanyDomain(req, res, next) {
       });
     }
 
-    const { domainName, companyName } = parsed.data;
+    const { domainName, companyName, draftToken } = parsed.data;
 
     // Validate domain syntax and reject public webmail providers
     const domainCheck = validateDomainSyntax(domainName);
@@ -181,10 +306,19 @@ export async function validateCompanyDomain(req, res, next) {
       }
     }
 
+    let ownDraftRegId = null;
+    if (draftToken) {
+      const d = await prisma.registrationDraft.findUnique({ where: { draftToken } }).catch(() => null);
+      if (d?.registrationId) ownDraftRegId = d.registrationId;
+    }
+
     // Check if domain is already registered in CompanyRegistration or active Tenant
     const [existingReg, existingTenant] = await Promise.all([
       prisma.companyRegistration.findFirst({
-        where: { domainName: { equals: normalizedDomain, mode: 'insensitive' } },
+        where: {
+          domainName: { equals: normalizedDomain, mode: 'insensitive' },
+          ...(ownDraftRegId ? { id: { not: ownDraftRegId } } : {}),
+        },
       }),
       prisma.tenant.findFirst({
         where: { domainName: { equals: normalizedDomain, mode: 'insensitive' } },
@@ -221,7 +355,79 @@ export async function validateCompanyDomain(req, res, next) {
 }
 
 /**
- * Real-time AJAX validation for official CMD contact email.
+ * Real-time AJAX validation for optional workspace subdomain.
+ */
+export async function validateSubdomain(req, res, next) {
+  try {
+    const parsed = validateSubdomainSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        valid: false,
+        error: 'Validation failed',
+        details: parsed.error.issues,
+      });
+    }
+
+    const { subdomain, draftToken } = parsed.data;
+    if (!subdomain || !String(subdomain).trim()) {
+      return res.json({
+        valid: true,
+        subdomain: null,
+        message: 'Subdomain is optional.',
+      });
+    }
+
+    const check = validateSubdomainSyntax(subdomain);
+    if (!check.valid) {
+      return res.status(400).json({
+        valid: false,
+        field: 'subdomain',
+        error: check.message,
+      });
+    }
+
+    const cleanSub = check.normalizedSubdomain;
+    let ownDraftRegId = null;
+    if (draftToken) {
+      const d = await prisma.registrationDraft.findUnique({ where: { draftToken } }).catch(() => null);
+      if (d?.registrationId) ownDraftRegId = d.registrationId;
+    }
+
+    const [existingTenant, existingReg] = await Promise.all([
+      prisma.tenant.findFirst({
+        where: { subdomain: { equals: cleanSub, mode: 'insensitive' } },
+        select: { id: true },
+      }),
+      prisma.companyRegistration.findFirst({
+        where: {
+          subdomain: { equals: cleanSub, mode: 'insensitive' },
+          ...(ownDraftRegId ? { id: { not: ownDraftRegId } } : {}),
+        },
+        select: { id: true },
+      }),
+    ]);
+
+    if (existingTenant || existingReg) {
+      return res.status(409).json({
+        valid: false,
+        field: 'subdomain',
+        error: `Subdomain "${cleanSub}" is already taken. Please choose another.`,
+      });
+    }
+
+    return res.json({
+      valid: true,
+      subdomain: cleanSub,
+      workspaceUrl: `${cleanSub}.karyam.app`,
+      message: `Subdomain "${cleanSub}" is available.`,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * Real-time AJAX validation for official CMD / HR / Finance email.
  * Strictly verifies domain match with the Step 1 company domain and checks existing accounts.
  */
 export async function validateOfficialEmail(req, res, next) {
@@ -235,7 +441,7 @@ export async function validateOfficialEmail(req, res, next) {
       });
     }
 
-    const { email, domainName } = parsed.data;
+    const { email, domainName, draftToken } = parsed.data;
 
     const emailCheck = validateOfficialEmailMatch(email, domainName);
     if (!emailCheck.valid) {
@@ -248,10 +454,19 @@ export async function validateOfficialEmail(req, res, next) {
 
     const normalizedEmail = emailCheck.email;
 
+    let ownDraftRegId = null;
+    if (draftToken) {
+      const d = await prisma.registrationDraft.findUnique({ where: { draftToken } }).catch(() => null);
+      if (d?.registrationId) ownDraftRegId = d.registrationId;
+    }
+
     // Check existing registration or existing active tenant user
     const [existingReg, existingUser] = await Promise.all([
       prisma.companyRegistration.findFirst({
-        where: { email: { equals: normalizedEmail, mode: 'insensitive' } },
+        where: {
+          email: { equals: normalizedEmail, mode: 'insensitive' },
+          ...(ownDraftRegId ? { id: { not: ownDraftRegId } } : {}),
+        },
       }),
       prisma.tenantUser.findFirst({
         where: { email: { equals: normalizedEmail, mode: 'insensitive' } },
@@ -291,20 +506,30 @@ export async function getPublicRegistrationSettings(req, res, next) {
       currency,
       gstRate,
       taxEnabled,
+      taxDisplayName,
+      taxCalculationMethod,
       minQty,
       maxQty,
+      durations,
     ] = await Promise.all([
       getRegistrationConfig('OTP_TTL_MINUTES', 10),
       getRegistrationConfig('OTP_LENGTH', 6),
       getRegistrationConfig('OTP_MAX_ATTEMPTS', 5),
       getRegistrationConfig('OTP_RESEND_COOLDOWN_SECONDS', 60),
       getRegistrationConfig('OTP_MAX_RESEND_ATTEMPTS', 3),
-      getRegistrationConfig('LICENSE_UNIT_PRICE', 5000),
+      getRegistrationConfig('LICENSE_UNIT_PRICE', 3999),
       getRegistrationConfig('CURRENCY', 'INR'),
       getRegistrationConfig('GST_RATE', 0.18),
       getRegistrationConfig('TAX_ENABLED', true),
+      getRegistrationConfig('TAX_DISPLAY_NAME', 'GST'),
+      getRegistrationConfig('TAX_CALCULATION_METHOD', 'EXCLUSIVE'),
       getRegistrationConfig('MIN_LICENSE_QUANTITY', 1),
       getRegistrationConfig('MAX_LICENSE_QUANTITY', 10000),
+      prisma.subscriptionDurationMaster.findMany({
+        where: { isActive: true },
+        orderBy: { displayOrder: 'asc' },
+        select: { id: true, name: true, years: true, months: true, displayOrder: true },
+      }),
     ]);
 
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
@@ -322,8 +547,11 @@ export async function getPublicRegistrationSettings(req, res, next) {
       currency: currency || 'INR',
       gstRate: Number(gstRate) || 0.18,
       taxEnabled: Boolean(taxEnabled),
+      taxDisplayName: taxDisplayName || 'GST',
+      taxCalculationMethod: taxCalculationMethod || 'EXCLUSIVE',
       minQuantity: Number(minQty) || 1,
       maxQuantity: Number(maxQty) || 10000,
+      durations,
     });
   } catch (err) {
     next(err);
@@ -552,6 +780,220 @@ export async function verifyOtp(req, res, next) {
   }
 }
 
+async function resolveValidEmailVerification(email, verificationToken, allowConsumed = false) {
+  if (!email || !verificationToken) {
+    return { valid: false, challenge: null };
+  }
+  const challenge = await prisma.emailVerification.findFirst({
+    where: {
+      email: { equals: email.trim().toLowerCase(), mode: 'insensitive' },
+      verificationToken,
+      verifiedAt: { not: null },
+    },
+  });
+  const valid = Boolean(
+    challenge &&
+    challenge.verificationTokenExpiresAt &&
+    challenge.verificationTokenExpiresAt.getTime() > Date.now() &&
+    (!challenge.consumedAt || allowConsumed)
+  );
+  return { valid, challenge };
+}
+
+export async function saveRegistrationDraft(req, res, next) {
+  try {
+    const parsed = saveDraftSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Validation failed', details: parsed.error.issues });
+    }
+    const d = parsed.data;
+    const normalizedDomain = normalizeDomain(d.domainName);
+    const subCheck = validateSubdomainSyntax(d.subdomain);
+    if (!subCheck.valid) {
+      return res.status(400).json({ error: subCheck.message, field: 'subdomain' });
+    }
+    const cleanSub = subCheck.normalizedSubdomain;
+
+    let existingDraft = null;
+    if (d.draftToken) {
+      existingDraft = await prisma.registrationDraft.findUnique({ where: { draftToken: d.draftToken } });
+    }
+    const ownRegId = existingDraft?.registrationId || null;
+
+    if (cleanSub) {
+      const [subTenant, subReg] = await Promise.all([
+        prisma.tenant.findFirst({ where: { subdomain: { equals: cleanSub, mode: 'insensitive' } }, select: { id: true } }),
+        prisma.companyRegistration.findFirst({
+          where: {
+            subdomain: { equals: cleanSub, mode: 'insensitive' },
+            ...(ownRegId ? { id: { not: ownRegId } } : {}),
+          },
+          select: { id: true },
+        }),
+      ]);
+      if (subTenant || subReg) {
+        return res.status(409).json({ error: `Subdomain "${cleanSub}" is already taken.`, field: 'subdomain' });
+      }
+    }
+
+    // Validate HR & Finance department contacts if Step >= 2
+    if (d.currentStep >= 2) {
+      const cmdEmailClean = (d.email || '').trim().toLowerCase();
+      if (!d.hrNotRequired && d.hrEmail) {
+        const hrMatch = validateOfficialEmailMatch(d.hrEmail, normalizedDomain);
+        if (!hrMatch.valid) {
+          return res.status(400).json({ error: `HR Email: ${hrMatch.message}`, field: 'hrEmail' });
+        }
+        if (hrMatch.email === cmdEmailClean) {
+          return res.status(400).json({ error: 'HR email cannot be the same as CMD official email. Select "Not Required / CMD" instead.', field: 'hrEmail' });
+        }
+        const existingHrUser = await prisma.tenantUser.findFirst({
+          where: { email: { equals: hrMatch.email, mode: 'insensitive' } },
+          select: { id: true },
+        });
+        if (existingHrUser) {
+          return res.status(409).json({ error: `HR email "${hrMatch.email}" is already registered to an existing user.`, field: 'hrEmail' });
+        }
+      }
+      if (!d.financeNotRequired && d.financeEmail) {
+        const finMatch = validateOfficialEmailMatch(d.financeEmail, normalizedDomain);
+        if (!finMatch.valid) {
+          return res.status(400).json({ error: `Finance Email: ${finMatch.message}`, field: 'financeEmail' });
+        }
+        if (finMatch.email === cmdEmailClean) {
+          return res.status(400).json({ error: 'Finance email cannot be the same as CMD official email. Select "Not Required / CMD" instead.', field: 'financeEmail' });
+        }
+        const existingFinUser = await prisma.tenantUser.findFirst({
+          where: { email: { equals: finMatch.email, mode: 'insensitive' } },
+          select: { id: true },
+        });
+        if (existingFinUser) {
+          return res.status(409).json({ error: `Finance email "${finMatch.email}" is already registered to an existing user.`, field: 'financeEmail' });
+        }
+      }
+    }
+
+    const draftToken = existingDraft?.draftToken || generateRawToken();
+    const expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000);
+    const passwordHash = d.password ? await bcrypt.hash(d.password, 10) : (existingDraft?.passwordHash || null);
+    const candidateEmail = d.email ? d.email.trim().toLowerCase() : existingDraft?.email || null;
+    const candidateToken = d.verificationToken || existingDraft?.verificationToken || null;
+    const verifCheck = await resolveValidEmailVerification(candidateEmail, candidateToken, Boolean(ownRegId));
+
+    const payload = {
+      currentStep: d.currentStep || 1,
+      companyName: d.companyName,
+      companyType: d.companyType || null,
+      organizationStructureId: d.organizationStructureId || null,
+      domainName: normalizedDomain,
+      subdomain: cleanSub,
+      logoUrl: d.logoUrl || null,
+      fullName: d.fullName || null,
+      designationId: d.designationId || null,
+      designation: d.designation || null,
+      email: d.email ? d.email.trim().toLowerCase() : null,
+      passwordHash,
+      emailVerified: verifCheck.valid,
+      verificationToken: verifCheck.valid ? candidateToken : null,
+      hrNotRequired: Boolean(d.hrNotRequired),
+      hrEmail: d.hrNotRequired ? null : (d.hrEmail ? d.hrEmail.trim().toLowerCase() : null),
+      hrName: d.hrNotRequired ? null : (d.hrName ? d.hrName.trim() : null),
+      financeNotRequired: Boolean(d.financeNotRequired),
+      financeEmail: d.financeNotRequired ? null : (d.financeEmail ? d.financeEmail.trim().toLowerCase() : null),
+      financeName: d.financeNotRequired ? null : (d.financeName ? d.financeName.trim() : null),
+      licenseQuantity: d.licenseQuantity || existingDraft?.licenseQuantity || null,
+      subscriptionYears: d.subscriptionYears || existingDraft?.subscriptionYears || 1,
+      couponCode: d.couponCode !== undefined ? (d.couponCode || null) : (existingDraft?.couponCode || null),
+      gstEnabled: d.gstEnabled !== undefined ? Boolean(d.gstEnabled) : (existingDraft?.gstEnabled ?? true),
+      gstin: d.gstEnabled === false ? null : (d.gstin || null),
+      paymentMethod: d.paymentMethod || existingDraft?.paymentMethod || 'ONLINE',
+      expiresAt,
+    };
+
+    const saved = existingDraft
+      ? await prisma.registrationDraft.update({ where: { id: existingDraft.id }, data: payload })
+      : await prisma.registrationDraft.create({ data: { draftToken, ...payload } });
+
+    return res.json({
+      draftToken: saved.draftToken,
+      currentStep: saved.currentStep,
+      email: saved.email,
+      hasPassword: Boolean(saved.passwordHash),
+      emailVerified: saved.emailVerified,
+      verificationToken: saved.verificationToken,
+      subdomain: saved.subdomain,
+      hrEmail: saved.hrEmail,
+      hrNotRequired: saved.hrNotRequired,
+      financeEmail: saved.financeEmail,
+      financeNotRequired: saved.financeNotRequired,
+      expiresAt: saved.expiresAt,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getRegistrationDraft(req, res, next) {
+  try {
+    const { draftToken } = req.params;
+    if (!draftToken) return res.status(400).json({ error: 'Draft token is required' });
+
+    const draft = await prisma.registrationDraft.findUnique({ where: { draftToken } });
+    if (!draft || draft.status === 'COMPLETED' || draft.expiresAt.getTime() < Date.now()) {
+      return res.status(404).json({ error: 'Draft not found or expired' });
+    }
+
+    let linkedReg = null;
+    if (draft.registrationId) {
+      linkedReg = await prisma.companyRegistration.findUnique({
+        where: { id: draft.registrationId },
+        select: { id: true, status: true, paymentMethod: true, paymentStatus: true, chequeNumber: true, chequeProofUrl: true },
+      });
+      if (linkedReg?.status === 'ACTIVE') {
+        return res.status(410).json({ error: 'Registration is already active', status: 'ACTIVE' });
+      }
+    }
+
+    // Check if verification token is still valid
+    const verifCheck = await resolveValidEmailVerification(draft.email, draft.verificationToken, Boolean(linkedReg));
+    const verificationValid = verifCheck.valid || Boolean(linkedReg);
+
+    return res.json({
+      draftToken: draft.draftToken,
+      currentStep: draft.currentStep,
+      companyName: draft.companyName,
+      companyType: draft.companyType,
+      organizationStructureId: draft.organizationStructureId,
+      domainName: draft.domainName,
+      subdomain: draft.subdomain,
+      logoUrl: draft.logoUrl,
+      fullName: draft.fullName,
+      designationId: draft.designationId,
+      designation: draft.designation,
+      email: draft.email,
+      hasPassword: Boolean(draft.passwordHash),
+      emailVerified: Boolean(draft.emailVerified && verificationValid),
+      verificationToken: verificationValid ? draft.verificationToken : null,
+      hrNotRequired: draft.hrNotRequired,
+      hrEmail: draft.hrEmail,
+      hrName: draft.hrName,
+      financeNotRequired: draft.financeNotRequired,
+      financeEmail: draft.financeEmail,
+      financeName: draft.financeName,
+      licenseQuantity: draft.licenseQuantity,
+      subscriptionYears: draft.subscriptionYears,
+      couponCode: draft.couponCode,
+      gstEnabled: draft.gstEnabled,
+      gstin: draft.gstin,
+      paymentMethod: draft.paymentMethod,
+      registrationId: draft.registrationId,
+      linkedRegistrationStatus: linkedReg?.status || null,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function createRegistration(req, res, next) {
   try {
     const parsed = registrationSchema.safeParse(req.body);
@@ -559,34 +1001,80 @@ export async function createRegistration(req, res, next) {
       return res.status(400).json({ error: 'Validation failed', details: parsed.error.issues });
     }
     const data = parsed.data;
+    const normalizedDomain = normalizeDomain(data.domainName);
+    const subCheck = validateSubdomainSyntax(data.subdomain);
+    if (!subCheck.valid) {
+      return res.status(400).json({ error: subCheck.message, field: 'subdomain' });
+    }
+    const cleanSubdomain = subCheck.normalizedSubdomain;
 
-    const challenge = await prisma.emailVerification.findFirst({
+    // Check if retrying via draftToken for an unactivated registration
+    let draftRecord = null;
+    let existingDraftReg = null;
+    if (data.draftToken) {
+      draftRecord = await prisma.registrationDraft.findUnique({ where: { draftToken: data.draftToken } });
+      if (draftRecord?.registrationId) {
+        existingDraftReg = await prisma.companyRegistration.findUnique({
+          where: { id: draftRecord.registrationId },
+        });
+        if (existingDraftReg?.status === 'ACTIVE') {
+          return res.status(409).json({ error: 'This organization workspace is already activated. Please sign in.' });
+        }
+      }
+    }
+
+    let challenge = await prisma.emailVerification.findFirst({
       where: {
-        email: data.email,
+        email: { equals: data.email, mode: 'insensitive' },
         verificationToken: data.verificationToken,
         consumedAt: null,
       },
     });
 
-    if (!challenge) {
-      return res.status(400).json({ error: 'Invalid or already-used verification token' });
-    }
-    if (!challenge.verifiedAt) {
-      return res.status(400).json({ error: 'Email is not verified' });
-    }
-    if (challenge.verificationTokenExpiresAt.getTime() < Date.now()) {
-      return res.status(400).json({ error: 'Verification token has expired, please request a new OTP' });
+    const isRetryOnSameEmail =
+      existingDraftReg &&
+      existingDraftReg.status === 'PENDING_FINANCE_REVIEW' &&
+      existingDraftReg.email.toLowerCase() === data.email.trim().toLowerCase();
+
+    if (!isRetryOnSameEmail) {
+      if (!challenge) {
+        return res.status(400).json({ error: 'Invalid or already-used verification token' });
+      }
+      if (!challenge.verifiedAt) {
+        return res.status(400).json({ error: 'Email is not verified' });
+      }
+      if (challenge.verificationTokenExpiresAt.getTime() < Date.now()) {
+        return res.status(400).json({ error: 'Verification token has expired, please request a new OTP' });
+      }
     }
 
-    const [existingEmail, existingDomain] = await Promise.all([
-      prisma.companyRegistration.findUnique({ where: { email: data.email } }),
-      prisma.companyRegistration.findUnique({ where: { domainName: normalizeDomain(data.domainName) } }),
+    const excludeRegId = isRetryOnSameEmail ? existingDraftReg.id : undefined;
+
+    const [existingEmail, existingDomain, existingSubTenant, existingSubReg] = await Promise.all([
+      prisma.companyRegistration.findFirst({
+        where: { email: { equals: data.email, mode: 'insensitive' }, ...(excludeRegId ? { id: { not: excludeRegId } } : {}) },
+      }),
+      prisma.companyRegistration.findFirst({
+        where: { domainName: { equals: normalizedDomain, mode: 'insensitive' }, ...(excludeRegId ? { id: { not: excludeRegId } } : {}) },
+      }),
+      cleanSubdomain
+        ? prisma.tenant.findFirst({ where: { subdomain: { equals: cleanSubdomain, mode: 'insensitive' } }, select: { id: true } })
+        : Promise.resolve(null),
+      cleanSubdomain
+        ? prisma.companyRegistration.findFirst({
+            where: { subdomain: { equals: cleanSubdomain, mode: 'insensitive' }, ...(excludeRegId ? { id: { not: excludeRegId } } : {}) },
+            select: { id: true },
+          })
+        : Promise.resolve(null),
     ]);
     if (existingEmail) {
       return res.status(409).json({ error: 'A registration with this email already exists' });
     }
     if (existingDomain) {
       return res.status(409).json({ error: 'A registration with this domain already exists' });
+    }
+    if (existingSubTenant || existingSubReg) {
+      return res.status(409).json({ error: `Subdomain "${cleanSubdomain}" is already taken.` });
     }
 
     // Validate organization structure: must exist and be actively enabled
@@ -637,7 +1125,6 @@ export async function createRegistration(req, res, next) {
     }
 
     if (!designationRecord) {
-      // Fallback to active default designation if available
       designationRecord = await prisma.designation.findFirst({
         where: { isDefault: true, isActive: true },
       });
@@ -662,12 +1149,25 @@ export async function createRegistration(req, res, next) {
       licenseQuantity: data.licenseQuantity,
     });
 
+    const [minQty, maxQty] = await Promise.all([
+      getRegistrationConfig('MIN_LICENSE_QUANTITY', 1),
+      getRegistrationConfig('MAX_LICENSE_QUANTITY', 10000),
+    ]);
+
     const { coupon, error: couponError } = await lookupCoupon(data.couponCode, {
       companyName: data.companyName,
       totalLicenses: breakdown.totalLicenses,
+      excludeRegistrationId: excludeRegId,
     });
-    if (data.couponCode && couponError) {
-      return res.status(400).json({ error: couponError });
+    if (!coupon || couponError) {
+      return res.status(400).json({ error: couponError || 'A valid coupon code is required before workspace activation.', field: 'couponCode' });
+    }
+
+    if (breakdown.totalLicenses < minQty || breakdown.totalLicenses > maxQty) {
+      return res.status(400).json({
+        error: `License quantity must be between ${minQty} and ${maxQty}.`,
+        field: 'licenseQuantity',
+      });
     }
 
     const pricing = await computeRegistrationPricing(
@@ -680,108 +1180,201 @@ export async function createRegistration(req, res, next) {
         additionalLicenses: data.additionalLicenses,
         licenseQuantity: data.licenseQuantity,
       },
-      { coupon, promoCode: data.promoCode }
+      {
+        coupon,
+        promoCode: data.promoCode,
+        subscriptionYears: data.subscriptionYears,
+        gstEnabled: data.gstEnabled,
+      }
     );
 
-    const passwordHash = await bcrypt.hash(data.password, 10);
-    const tenantCode = generateTenantCode(data.companyName);
+    let passwordHash = null;
+    if (data.password && data.password.length >= 8) {
+      passwordHash = await bcrypt.hash(data.password, 10);
+    } else if (draftRecord?.passwordHash) {
+      passwordHash = draftRecord.passwordHash;
+    } else {
+      return res.status(400).json({ error: 'Password is required. Please set a password in Step 1.' });
+    }
+    const tenantCode = isRetryOnSameEmail ? existingDraftReg.tenantCode : generateTenantCode(data.companyName);
     const rawFinanceToken = generateRawToken();
+    const isChequeMode = data.paymentMode === 'CHEQUE';
+    const chequeRef = isChequeMode
+      ? (data.chequeNumber?.trim()
+          ? `CHQ-${data.chequeNumber.trim()}`
+          : `CHQ-PENDING-${Date.now().toString(36).toUpperCase()}`)
+      : null;
 
     const registration = await prisma.$transaction(async (tx) => {
-      if (coupon) {
-        const freshCoupon = await tx.coupon.findUnique({ where: { id: coupon.id } });
-        const concurrentError = couponValidationError(freshCoupon, {
-          companyName: data.companyName,
-          totalLicenses: breakdown.totalLicenses,
+      const freshCoupon = await tx.coupon.findUnique({
+        where: { id: coupon.id },
+        include: {
+          salesRep: {
+            select: { id: true, name: true, email: true, role: true, status: true, isDeleted: true },
+          },
+        },
+      });
+      const concurrentError = couponValidationError(freshCoupon, {
+        companyName: data.companyName,
+        totalLicenses: breakdown.totalLicenses,
+        requireCompanyMatch: true,
+      });
+      if (concurrentError) {
+        const err = new Error(concurrentError);
+        err.statusCode = 400;
+        throw err;
+      }
+      if (freshCoupon.companyName || freshCoupon.usageLimit === 1) {
+        const concurrentClaim = await tx.companyRegistration.findFirst({
+          where: {
+            couponId: freshCoupon.id,
+            status: { in: ['ACTIVE', 'PENDING_FINANCE_REVIEW', 'PENDING_CHEQUE_CONFIRMATION'] },
+            ...(excludeRegId ? { id: { not: excludeRegId } } : {}),
+          },
+          select: { id: true },
         });
-        if (concurrentError) {
-          throw new Error(concurrentError);
+        if (concurrentClaim) {
+          const err = new Error('This coupon is already reserved for another organization registration.');
+          err.statusCode = 400;
+          throw err;
         }
       }
 
-      const created = await tx.companyRegistration.create({
-        data: {
-          companyName: data.companyName,
-          companyType: orgStructure.name,
-          organizationStructureId: orgStructure.id,
-          domainName: normalizeDomain(data.domainName),
-          tenantCode,
-          fullName: data.fullName,
-          designation: designationRecord.name,
-          designationId: designationRecord.id,
-          email: data.email,
-          passwordHash,
-          logoUrl: data.logoUrl ? data.logoUrl.trim() : null,
-          financeEmail: data.financeNotRequired ? null : (data.financeEmail ? data.financeEmail.trim() : null),
-          financeName: data.financeNotRequired ? null : (data.financeName ? data.financeName.trim() : null),
-          financeNotRequired: Boolean(data.financeNotRequired),
-          hrEmail: data.hrNotRequired ? null : (data.hrEmail ? data.hrEmail.trim() : null),
-          hrName: data.hrNotRequired ? null : (data.hrName ? data.hrName.trim() : null),
-          hrNotRequired: Boolean(data.hrNotRequired),
-          additionalLicenses: pricing.additionalLicenses,
-          licenseQuantity: pricing.totalLicenses,
-          gstin: data.gstin || null,
-          unitPrice: pricing.unitPrice,
-          couponId: coupon?.id || null,
-          discountAmount: pricing.discountAmount,
-          subtotalAmount: pricing.subtotalAmount,
-          gstRate: pricing.gstRate,
-          gstAmount: pricing.gstAmount,
-          totalAmount: pricing.totalAmount,
-          paidDurationMonths: pricing.paidDurationMonths || 12,
-          freeDurationMonths: pricing.freeDurationMonths || 0,
-          totalDurationMonths: pricing.totalDurationMonths || 12,
-          subscriptionStartsAt: pricing.startsAt || new Date(),
-          subscriptionEndsAt: pricing.endsAt,
-          promotionId: pricing.promotion?.id || null,
-          promoCode: pricing.promoCode || data.promoCode || null,
-          promotionName: pricing.promotionName || null,
-          acceptedTermsAt: new Date(),
-        },
-      });
+      const regPayload = {
+        companyName: data.companyName,
+        companyType: orgStructure.name,
+        organizationStructureId: orgStructure.id,
+        domainName: normalizedDomain,
+        subdomain: cleanSubdomain,
+        tenantCode,
+        fullName: data.fullName,
+        designation: designationRecord.name,
+        designationId: designationRecord.id,
+        email: data.email.trim(),
+        passwordHash,
+        logoUrl: data.logoUrl ? data.logoUrl.trim() : null,
+        financeEmail: data.financeNotRequired ? null : (data.financeEmail ? data.financeEmail.trim() : null),
+        financeName: data.financeNotRequired ? null : (data.financeName ? data.financeName.trim() : null),
+        financeNotRequired: Boolean(data.financeNotRequired),
+        hrEmail: data.hrNotRequired ? null : (data.hrEmail ? data.hrEmail.trim() : null),
+        hrName: data.hrNotRequired ? null : (data.hrName ? data.hrName.trim() : null),
+        hrNotRequired: Boolean(data.hrNotRequired),
+        additionalLicenses: pricing.additionalLicenses,
+        licenseQuantity: pricing.totalLicenses,
+        gstEnabled: Boolean(pricing.gstEnabled),
+        gstin: pricing.gstEnabled ? (data.gstin || null) : null,
+        unitPrice: pricing.unitPrice,
+        couponId: coupon?.id || null,
+        discountAmount: pricing.discountAmount,
+        subtotalAmount: pricing.subtotalAmount,
+        gstRate: pricing.gstRate,
+        gstAmount: pricing.gstAmount,
+        totalAmount: pricing.totalAmount,
+        paidDurationMonths: pricing.paidDurationMonths || 12,
+        freeDurationMonths: pricing.freeDurationMonths || 0,
+        totalDurationMonths: pricing.totalDurationMonths || 12,
+        subscriptionStartsAt: pricing.startsAt || new Date(),
+        subscriptionEndsAt: pricing.endsAt,
+        promotionId: pricing.promotion?.id || null,
+        promoCode: pricing.promoCode || data.promoCode || null,
+        promotionName: pricing.promotionName || null,
+        paymentMethod: isChequeMode ? 'CHEQUE' : 'ONLINE',
+        paymentStatus: 'PENDING',
+        status: isChequeMode ? 'PENDING_CHEQUE_CONFIRMATION' : 'PENDING_FINANCE_REVIEW',
+        ...(isChequeMode
+          ? {
+              paymentReference: chequeRef,
+              chequeNumber: data.chequeNumber?.trim() || null,
+              chequeDate: data.chequeDate ? new Date(data.chequeDate) : null,
+              chequeBankName: data.chequeBankName?.trim() || null,
+              chequeProofUrl: data.chequeProofUrl?.trim() || null,
+              financeApprovedAt: new Date(),
+            }
+          : {}),
+        acceptedTermsAt: new Date(),
+      };
 
-      // Record WHICH version of each document was on screen when they agreed.
-      // acceptedTermsAt alone only says they ticked a box at some point; if the
-      // terms are later amended it cannot show what they actually accepted.
-      const liveVersions = await tx.legalDocumentVersion.findMany({
-        where: { publishedAt: { not: null } },
-        orderBy: { version: 'desc' },
-        select: { id: true, documentSlug: true, version: true },
-      });
-      // findMany came back newest-first, so the first sighting of each document
-      // is its live version.
-      const seen = new Set();
-      for (const v of liveVersions) {
-        if (seen.has(v.documentSlug)) continue;
-        seen.add(v.documentSlug);
-        await tx.legalAcceptance.create({
-          data: {
-            versionId: v.id,
-            registrationId: created.id,
-            ipAddress: ipOfRequest(req),
-            userAgent: String(req.headers?.['user-agent'] || '').slice(0, 1000) || null,
-          },
+      const savedReg = isRetryOnSameEmail
+        ? await tx.companyRegistration.update({
+            where: { id: existingDraftReg.id },
+            data: {
+              ...regPayload,
+              razorpayOrderId: Number(existingDraftReg.totalAmount) !== Number(pricing.totalAmount)
+                ? null
+                : existingDraftReg.razorpayOrderId,
+            },
+          })
+        : await tx.companyRegistration.create({ data: regPayload });
+
+      if (!isRetryOnSameEmail) {
+        const liveVersions = await tx.legalDocumentVersion.findMany({
+          where: { publishedAt: { not: null } },
+          orderBy: { version: 'desc' },
+          select: { id: true, documentSlug: true, version: true },
+        });
+        const seen = new Set();
+        for (const v of liveVersions) {
+          if (seen.has(v.documentSlug)) continue;
+          seen.add(v.documentSlug);
+          await tx.legalAcceptance.create({
+            data: {
+              versionId: v.id,
+              registrationId: savedReg.id,
+              ipAddress: ipOfRequest(req),
+              userAgent: String(req.headers?.['user-agent'] || '').slice(0, 1000) || null,
+            },
+          });
+        }
+      }
+
+      // Expire prior unconsumed FINANCE tokens on retry so latest token is clean
+      if (isRetryOnSameEmail) {
+        await tx.registrationActionToken.updateMany({
+          where: { registrationId: savedReg.id, role: 'FINANCE', expiresAt: { gt: new Date() } },
+          data: { expiresAt: new Date() },
         });
       }
 
       await tx.registrationActionToken.create({
         data: {
-          registrationId: created.id,
+          registrationId: savedReg.id,
           role: 'FINANCE',
           tokenHash: hashToken(rawFinanceToken),
           expiresAt: new Date(Date.now() + actionTokenTtlDays * 24 * 60 * 60 * 1000),
         },
       });
 
-      await tx.emailVerification.update({
-        where: { id: challenge.id },
-        data: { consumedAt: new Date() },
-      });
+      if (challenge) {
+        await tx.emailVerification.update({
+          where: { id: challenge.id },
+          data: { consumedAt: new Date() },
+        });
+      }
 
-      return created;
+      if (draftRecord) {
+        await tx.registrationDraft.update({
+          where: { id: draftRecord.id },
+          data: {
+            registrationId: savedReg.id,
+            currentStep: 3,
+            status: isChequeMode ? 'COMPLETED' : 'IN_PROGRESS',
+          },
+        });
+      }
+
+      return savedReg;
     });
 
-    if (!data.financeNotRequired) {
+    if (isChequeMode) {
+      await notifyStakeholders({
+        registration,
+        event: 'FINANCE_APPROVED_CHEQUE',
+        subject: `Cheque payment submitted for verification: ${registration.companyName}`,
+        message: `${registration.fullName} submitted cheque payment details (${chequeRef}) for ${registration.companyName}. Workspace activation is pending Finance verification.`,
+        actionRole: 'FINANCE',
+        actionUrl: `${env.frontendOrigin}/finance/registrations/${rawFinanceToken}`,
+      }).catch(() => {});
+    } else if (!data.financeNotRequired) {
       await notifyStakeholders({
         registration,
         event: 'LEVEL1_SUBMITTED',
@@ -789,13 +1382,16 @@ export async function createRegistration(req, res, next) {
         message: `${registration.fullName} (${registration.designation}) has submitted a company registration for ${registration.companyName}. It is now pending Finance review.`,
         actionRole: 'FINANCE',
         actionUrl: `${env.frontendOrigin}/finance/registrations/${rawFinanceToken}`,
-      });
+      }).catch(() => {});
     }
 
-    res.status(201).json({
+    res.status(isRetryOnSameEmail ? 200 : 201).json({
       id: registration.id,
       status: registration.status,
-      directPayment: Boolean(data.financeNotRequired),
+      paymentStatus: registration.paymentStatus,
+      paymentMethod: registration.paymentMethod,
+      paymentReference: registration.paymentReference,
+      directPayment: Boolean(data.financeNotRequired || data.paymentMode === 'ONLINE'),
       paymentToken: rawFinanceToken,
       paymentUrl: `/finance/registrations/${rawFinanceToken}`,
     });
@@ -814,6 +1410,24 @@ export async function uploadRegistrationLogo(req, res, next) {
     const fileUrl = `/api/uploads/${req.file.filename}`;
     res.json({
       message: 'Logo uploaded successfully',
+      url: fileUrl,
+      fileName: req.file.filename,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// ─── POST /api/public/mou/upload-cheque-proof ──────────────────────────────
+export async function uploadChequeProof(req, res, next) {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ error: 'No cheque document file provided' });
+    }
+
+    const fileUrl = `/api/uploads/${req.file.filename}`;
+    res.json({
+      message: 'Cheque document uploaded successfully',
       url: fileUrl,
       fileName: req.file.filename,
     });

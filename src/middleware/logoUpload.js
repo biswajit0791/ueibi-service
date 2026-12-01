@@ -62,3 +62,50 @@ export const logoUploadMiddleware = (fieldName = 'logo') => (req, res, next) => 
     next();
   });
 };
+
+const chequeStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => {
+    cb(null, uploadsDir);
+  },
+  filename: (_req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    const uniqueSuffix = `cheque-${Date.now()}-${Math.round(Math.random() * 1e9)}`;
+    cb(null, `${uniqueSuffix}${ext}`);
+  },
+});
+
+const CHEQUE_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'application/pdf',
+]);
+
+const CHEQUE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.pdf']);
+
+const chequeUpload = multer({
+  storage: chequeStorage,
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    const mime = (file.mimetype || '').toLowerCase();
+    if (CHEQUE_MIME_TYPES.has(mime) || CHEQUE_EXTENSIONS.has(ext)) {
+      cb(null, true);
+    } else {
+      cb(new Error('Invalid file type. Only PNG, JPG, JPEG, WebP, or PDF formats are allowed for cheque proof.'));
+    }
+  },
+  limits: { fileSize: 5 * 1024 * 1024 },
+});
+
+export const chequeProofUploadMiddleware = (fieldName = 'proof') => (req, res, next) => {
+  chequeUpload.single(fieldName)(req, res, (err) => {
+    if (err) {
+      if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(400).json({ error: 'Cheque proof file size exceeds 5 MB limit' });
+      }
+      return res.status(400).json({ error: err.message || 'Invalid cheque document upload' });
+    }
+    next();
+  });
+};
