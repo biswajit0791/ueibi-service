@@ -5,34 +5,56 @@ import { z } from 'zod';
 
 export const CXO_CATEGORIES = ['APPRECIATION', 'SUGGESTION', 'CONCERN', 'QUESTION'];
 export const CXO_STATUSES = ['PENDING', 'ACKNOWLEDGED', 'REPLIED', 'CLOSED'];
+export const CXO_FILTER_STATUSES = [...CXO_STATUSES, 'AWAITING_REVIEW'];
+export const CXO_SORT_OPTIONS = ['newest', 'oldest', 'updated', 'status'];
 
 const id = (label) =>
-  z.string({ error: `${label} is required` }).trim().min(1, `${label} cannot be empty`).max(100, `${label} is too long`);
+  z.string({ error: `${label} is required` }).trim().min(1, `${label} cannot be empty`).max(120, `${label} is too long`);
+
+export const cxoAttachmentSchema = z.object({
+  id: z.string().trim().min(1).max(120),
+  fileName: z.string().trim().min(1).max(255),
+  originalName: z.string().trim().min(1).max(255),
+  fileUrl: z.string().trim().min(1).max(500),
+  mimeType: z.string().trim().max(160).optional().nullable(),
+  size: z.coerce.number().int().min(0).max(10 * 1024 * 1024).optional().default(0),
+});
 
 export const createCxoMessageSchema = z.object({
   subject: z
-    .string({ error: 'Subject is required' })
+    .string({ error: 'Topic / Subject is required' })
     .trim()
-    .min(3, 'Subject must be at least 3 characters')
-    .max(150, 'Subject cannot exceed 150 characters'),
+    .min(3, 'Topic / Subject must be at least 3 characters')
+    .max(150, 'Topic / Subject cannot exceed 150 characters'),
   body: z
-    .string({ error: 'Message is required' })
+    .string({ error: 'Message / Details is required' })
     .trim()
-    .min(10, 'Message must be at least 10 characters')
-    .max(5000, 'Message cannot exceed 5000 characters'),
+    .min(10, 'Message / Details must be at least 10 characters')
+    .max(1000, 'Message / Details cannot exceed 1,000 characters'),
   category: z.enum(CXO_CATEGORIES, { error: `Category must be one of: ${CXO_CATEGORIES.join(', ')}` }).default('SUGGESTION'),
   isAnonymous: z.coerce.boolean().default(false),
   targetLeaderId: id('targetLeaderId').nullish(),
+  attachments: z.array(cxoAttachmentSchema).max(5, 'You can attach up to 5 files').optional().default([]),
 });
 
 export const listCxoQuerySchema = z.object({
-  status: z.enum(CXO_STATUSES).optional(),
+  status: z.enum(CXO_FILTER_STATUSES).optional(),
   category: z.enum(CXO_CATEGORIES).optional(),
   // Lets a leader look at their OWN raised messages instead of the inbox.
   scope: z.enum(['mine', 'leadership']).optional(),
+  q: z.string().trim().max(150).optional(),
+  sort: z.enum(CXO_SORT_OPTIONS).optional().default('newest'),
+  overdueOnly: z.coerce.boolean().optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional().default(20),
+  offset: z.coerce.number().int().min(0).optional().default(0),
 });
 
 export const cxoIdParamSchema = z.object({ id: id('Message ID') });
+
+export const cxoAttachmentParamSchema = z.object({
+  id: id('Message ID'),
+  attachmentId: id('Attachment ID'),
+});
 
 export const addCxoReplySchema = z.object({
   body: z

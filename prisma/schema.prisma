@@ -2843,6 +2843,9 @@ model CxoMessage {
   readByEmployeeAt   DateTime?
   readByLeadershipAt DateTime?
 
+  // Optional file attachments uploaded with the submission (max 10 MB each).
+  attachments Json? @default("[]")
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
