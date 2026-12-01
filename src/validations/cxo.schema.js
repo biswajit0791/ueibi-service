@@ -62,6 +62,30 @@ export const addCxoReplySchema = z.object({
     .trim()
     .min(1, 'Reply cannot be empty')
     .max(5000, 'Reply cannot exceed 5000 characters'),
+  clientId: z.string().trim().min(1).max(100).optional(),
+});
+
+export const cxoSocketMessageSchema = z.object({
+  submissionId: id('Submission ID'),
+  body: z
+    .string({ error: 'Reply is required' })
+    .trim()
+    .min(1, 'Reply cannot be empty')
+    .max(5000, 'Reply cannot exceed 5000 characters'),
+  clientId: z.string().trim().min(1).max(100).optional(),
+});
+
+export const cxoTypingSchema = z.object({
+  submissionId: id('Submission ID'),
+});
+
+export const cxoReceiptSchema = z.object({
+  submissionId: id('Submission ID'),
+  replyIds: z.array(id('Reply ID')).max(200).optional(),
+});
+
+export const cxoPresenceSyncSchema = z.object({
+  userIds: z.array(id('User ID')).max(100).optional(),
 });
 
 export const updateCxoMessageSchema = z

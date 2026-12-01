@@ -4,6 +4,7 @@ import { verifyToken } from './jwt.js';
 import { parseCookies } from './cookies.js';
 import { prisma } from './prisma.js';
 import { registerChatHandlers, handleChatDisconnect } from '../services/chatSocket.service.js';
+import { registerCxoSocketHandlers, handleCxoDisconnect } from '../services/cxoSocket.service.js';
 import {
   registerSocketConnection,
   unregisterSocketConnection,
@@ -242,10 +243,12 @@ export function initSocket(server) {
     });
 
     registerChatHandlers(socket, { tenantId: authTenantId, userId: authUserId });
+    registerCxoSocketHandlers(socket, { tenantId: authTenantId, userId: authUserId });
 
     socket.on('disconnect', () => {
       unregisterSocketConnection(socket.id);
       handleChatDisconnect({ tenantId: authTenantId, userId: authUserId });
+      handleCxoDisconnect({ tenantId: authTenantId, userId: authUserId, socketId: socket.id });
     });
   });
 

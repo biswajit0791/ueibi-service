@@ -5,6 +5,8 @@ import { prisma } from '../lib/prisma.js';
 import { isLeadership, hasCapability, listCapabilityHolders, CAPABILITIES } from '../lib/capabilities.js';
 import { hasRole } from '../lib/roles.js';
 import { emitToUser } from '../lib/socket.js';
+import { isCxoUserOnline } from '../lib/cxoPresence.js';
+import { CXO_EVENTS, publishCxoEvent } from './cxoKafka.service.js';
 
 // Business days the SLA promise in the UI is based on ("responds within 5
 // business days"). Kept here so the copy and the data agree.
@@ -27,30 +29,9 @@ function makeEventId(prefix = 'evt') {
   return `${prefix}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
 }
 
-async function createAndPushNotification({ tenantId, recipientId, title, body, entityId }) {
-  if (!tenantId || !recipientId) return null;
-  try {
-    const notif = await prisma.notification.create({
-      data: {
-        tenantId,
-        recipientId,
-        type: 'cxo_connect',
-        title,
-        body,
-        entityType: 'cxo',
-        entityId,
-      },
-    });
-    emitToUser(tenantId, recipientId, 'notification', notif);
-    emitToUser(tenantId, recipientId, 'cxo:notification:new', {
-      eventId: notif.id,
-      notification: notif,
-    });
-    return notif;
-  } catch (err) {
-    console.warn('[CXO Notification] Failed to dispatch:', err?.message || err);
-    return null;
-  }
+function resolveUserLastSeen(user) {
+  if (!user) return null;
+  return user.lastSeenAt ?? user.activeSessionAt ?? user.lastLoginAt ?? null;
 }
 
 async function nextTicketNumber(tenantId) {
@@ -99,6 +80,16 @@ function toWire(msg, viewerId) {
     ? Boolean(!msg.readByEmployeeAt && msg.status === 'REPLIED')
     : !msg.readByLeadershipAt;
 
+  const senderId = msg.raisedBy?.id ?? msg.raisedById;
+  const senderOnline = hideSender ? false : isCxoUserOnline(msg.tenantId, senderId);
+  const senderLastSeenAt = hideSender ? null : resolveUserLastSeen(msg.raisedBy);
+
+  const rootDeliveryStatus = msg.readByLeadershipAt
+    ? 'READ'
+    : msg.deliveredAt
+      ? 'DELIVERED'
+      : 'SENT';
+
   return {
     id: msg.id,
     ticketNumber: msg.ticketNumber,
@@ -109,15 +100,29 @@ function toWire(msg, viewerId) {
     isAnonymous: msg.isAnonymous,
     isMine: isOwn,
     unread,
+    deliveryStatus: rootDeliveryStatus,
+    deliveredAt: msg.deliveredAt ?? null,
+    readByEmployeeAt: msg.readByEmployeeAt ?? null,
+    readByLeadershipAt: msg.readByLeadershipAt ?? null,
     attachments: normalizeAttachments(msg.attachments),
     from: hideSender
-      ? { id: null, name: 'Anonymous', designation: null, department: null, profileSnaps: [] }
+      ? {
+          id: null,
+          name: 'Anonymous',
+          designation: null,
+          department: null,
+          profileSnaps: [],
+          online: false,
+          lastSeenAt: null,
+        }
       : {
-          id: msg.raisedBy?.id ?? msg.raisedById,
+          id: senderId,
           name: msg.raisedBy?.name ?? null,
           designation: msg.raisedBy?.designation ?? null,
           department: msg.raisedBy?.department ?? null,
           profileSnaps: msg.raisedBy?.profileSnaps ?? [],
+          online: senderOnline,
+          lastSeenAt: senderLastSeenAt,
         },
     targetLeader: msg.targetLeader
       ? {
@@ -125,6 +130,8 @@ function toWire(msg, viewerId) {
           name: msg.targetLeader.name,
           designation: msg.targetLeader.designation,
           profileSnaps: msg.targetLeader.profileSnaps ?? [],
+          online: isCxoUserOnline(msg.tenantId, msg.targetLeader.id),
+          lastSeenAt: resolveUserLastSeen(msg.targetLeader),
         }
       : null,
     assignedTo: msg.assignedTo
@@ -133,6 +140,8 @@ function toWire(msg, viewerId) {
           name: msg.assignedTo.name,
           designation: msg.assignedTo.designation ?? null,
           profileSnaps: msg.assignedTo.profileSnaps ?? [],
+          online: isCxoUserOnline(msg.tenantId, msg.assignedTo.id),
+          lastSeenAt: resolveUserLastSeen(msg.assignedTo),
         }
       : null,
     dueAt: msg.dueAt,
@@ -154,8 +163,13 @@ function toWireReply(reply, viewerId, msg) {
   const hide = msg?.isAnonymous && !reply.isLeadershipResponse && reply.authorId !== viewerId;
   return {
     id: reply.id,
+    messageId: reply.messageId,
+    clientId: reply.clientId ?? null,
     body: reply.body,
     isLeadershipResponse: reply.isLeadershipResponse,
+    deliveryStatus: reply.deliveryStatus ?? 'SENT',
+    deliveredAt: reply.deliveredAt ?? null,
+    readAt: reply.readAt ?? null,
     author: hide
       ? { id: null, name: 'Anonymous', designation: null, profileSnaps: [] }
       : {
@@ -170,10 +184,27 @@ function toWireReply(reply, viewerId, msg) {
 }
 
 const senderSelect = {
-  select: { id: true, name: true, designation: true, department: true, profileSnaps: true },
+  select: {
+    id: true,
+    name: true,
+    designation: true,
+    department: true,
+    profileSnaps: true,
+    lastSeenAt: true,
+    activeSessionAt: true,
+    lastLoginAt: true,
+  },
 };
 const leaderSelect = {
-  select: { id: true, name: true, designation: true, profileSnaps: true },
+  select: {
+    id: true,
+    name: true,
+    designation: true,
+    profileSnaps: true,
+    lastSeenAt: true,
+    activeSessionAt: true,
+    lastLoginAt: true,
+  },
 };
 const replyAuthorSelect = {
   select: { id: true, name: true, designation: true, profileSnaps: true },
@@ -272,22 +303,63 @@ export class CxoService {
       }
     }
 
-    // Emit after DB commit: notify sender tabs + authorized leadership recipients
     const leaderRecipients = targetLeaderId
       ? [targetLeaderId]
       : (await this.listLeaders(tenantId)).map((l) => l.id);
+
+    const anyLeaderOnline = leaderRecipients.some(
+      (uid) => uid !== raisedById && isCxoUserOnline(tenantId, uid)
+    );
+    if (anyLeaderOnline && !created.deliveredAt) {
+      const deliveredAt = new Date();
+      created = await prisma.cxoMessage.update({
+        where: { id: created.id },
+        data: { deliveredAt },
+        include: { raisedBy: senderSelect, targetLeader: leaderSelect, assignedTo: leaderSelect },
+      });
+    }
+
     const allTargets = new Set([raisedById, ...leaderRecipients].filter(Boolean));
     const eventId = makeEventId('cxo-sub');
     const senderLabel = created.isAnonymous ? 'Anonymous' : (created.raisedBy?.name || 'An employee');
+    const notifications = [];
 
     for (const userId of allTargets) {
       const wire = toWire(created, userId);
       emitToUser(tenantId, userId, 'cxo:submission:new', { eventId, submission: wire });
+      emitToUser(tenantId, userId, 'cxo:message:new', {
+        eventId,
+        kind: 'submission',
+        submissionId: created.id,
+        messageId: created.id,
+        submission: wire,
+      });
       emitToUser(tenantId, userId, 'cxo:message', wire);
 
+      if (userId === raisedById) {
+        emitToUser(tenantId, userId, 'cxo:message:sent', {
+          eventId: `${eventId}-sent`,
+          submissionId: created.id,
+          messageId: created.id,
+          deliveryStatus: wire.deliveryStatus,
+          createdAt: created.createdAt,
+          submission: wire,
+        });
+      }
+
+      if (created.deliveredAt) {
+        emitToUser(tenantId, userId, 'cxo:message:delivered', {
+          eventId: `${eventId}-dlv`,
+          submissionId: created.id,
+          messageId: created.id,
+          replyIds: [],
+          deliveryStatus: 'DELIVERED',
+          deliveredAt: created.deliveredAt,
+        });
+      }
+
       if (userId !== raisedById) {
-        await createAndPushNotification({
-          tenantId,
+        notifications.push({
           recipientId: userId,
           title: `New CXO Connect: ${created.ticketNumber}`,
           body: `${senderLabel} submitted "${created.subject}".`,
@@ -295,6 +367,15 @@ export class CxoService {
         });
       }
     }
+
+    await publishCxoEvent(CXO_EVENTS.SUBMISSION_CREATED, {
+      eventId,
+      tenantId,
+      submissionId: created.id,
+      raisedById,
+      deliveryStatus: created.deliveredAt ? 'DELIVERED' : 'SENT',
+      notifications,
+    });
 
     return toWire(created, raisedById);
   }
@@ -419,28 +500,277 @@ export class CxoService {
       throw Object.assign(new Error('You do not have access to this message'), { status: 403 });
     }
 
-    const field = isOwner ? 'readByEmployeeAt' : 'readByLeadershipAt';
-    if (!msg[field]) {
-      const readAt = new Date();
-      try {
-        await prisma.cxoMessage.update({ where: { id }, data: { [field]: readAt } });
-        msg[field] = readAt;
-        // Synchronize read status across all connected tabs for this user
-        emitToUser(tenantId, user.id, 'cxo:submission:read', {
-          eventId: makeEventId('cxo-read'),
-          id: msg.id,
-          side: isOwner ? 'employee' : 'leadership',
-          readAt,
-        });
-      } catch (err) {
-        console.warn('[CXO] Failed to mark read:', err?.message || err);
+    // Opening the thread marks both message read timestamps and opposite-side replies as READ
+    try {
+      const readResult = await this.markRead({ tenantId, user, id });
+      if (readResult?.readAt) {
+        const field = isOwner ? 'readByEmployeeAt' : 'readByLeadershipAt';
+        msg[field] = msg[field] || readResult.readAt;
+        if (!isOwner && !msg.deliveredAt) msg.deliveredAt = readResult.readAt;
+        const readSet = new Set(readResult.replyIds || []);
+        for (const r of msg.replies || []) {
+          if (readSet.has(r.id)) {
+            r.deliveryStatus = 'READ';
+            r.deliveredAt = r.deliveredAt || readResult.readAt;
+            r.readAt = readResult.readAt;
+          }
+        }
       }
+    } catch (err) {
+      console.warn('[CXO] Failed to mark read on getMessage:', err?.message || err);
     }
 
     return toWire(msg, user.id);
   }
 
-  async addReply({ tenantId, user, id, body }) {
+  async markDelivered({ tenantId, user, id, replyIds = null }) {
+    const msg = await prisma.cxoMessage.findFirst({
+      where: { id, tenantId },
+      select: {
+        id: true,
+        raisedById: true,
+        targetLeaderId: true,
+        assignedToId: true,
+        deliveredAt: true,
+      },
+    });
+    if (!msg) throw Object.assign(new Error('Message not found'), { status: 404 });
+
+    const isOwner = msg.raisedById === user.id;
+    const leaderOk = !isOwner && isLeadership(user);
+    if (!isOwner && !leaderOk) {
+      throw Object.assign(new Error('You do not have access to this message'), { status: 403 });
+    }
+    if (leaderOk && msg.targetLeaderId && msg.targetLeaderId !== user.id && msg.assignedToId !== user.id) {
+      throw Object.assign(new Error('You do not have access to this message'), { status: 403 });
+    }
+
+    const now = new Date();
+    const pendingReplies = await prisma.cxoMessageReply.findMany({
+      where: {
+        tenantId,
+        messageId: id,
+        authorId: { not: user.id },
+        deliveryStatus: 'SENT',
+        ...(Array.isArray(replyIds) && replyIds.length > 0 ? { id: { in: replyIds } } : {}),
+      },
+      select: { id: true },
+    });
+
+    const deliveredReplyIds = pendingReplies.map((r) => r.id);
+    const shouldMarkRoot = !isOwner && !msg.deliveredAt;
+
+    if (deliveredReplyIds.length === 0 && !shouldMarkRoot) {
+      return { submissionId: id, replyIds: [], deliveredAt: msg.deliveredAt ?? now, changed: false };
+    }
+
+    const tx = [];
+    if (shouldMarkRoot) {
+      tx.push(
+        prisma.cxoMessage.update({
+          where: { id },
+          data: { deliveredAt: now },
+        })
+      );
+    }
+    if (deliveredReplyIds.length > 0) {
+      tx.push(
+        prisma.cxoMessageReply.updateMany({
+          where: { id: { in: deliveredReplyIds }, tenantId, deliveryStatus: 'SENT' },
+          data: { deliveryStatus: 'DELIVERED', deliveredAt: now },
+        })
+      );
+    }
+    await prisma.$transaction(tx);
+
+    const eventId = makeEventId('cxo-dlv');
+    const recipients = await this.resolveAuthorizedRecipients(tenantId, msg, [user.id]);
+    for (const uid of recipients) {
+      emitToUser(tenantId, uid, 'cxo:message:delivered', {
+        eventId,
+        submissionId: id,
+        messageId: id,
+        replyIds: deliveredReplyIds,
+        deliveryStatus: 'DELIVERED',
+        deliveredAt: now,
+        recipientId: user.id,
+      });
+    }
+
+    await publishCxoEvent(CXO_EVENTS.MESSAGE_DELIVERED, {
+      eventId,
+      tenantId,
+      submissionId: id,
+      replyIds: deliveredReplyIds,
+      deliveredAt: now.toISOString(),
+    });
+
+    return { submissionId: id, replyIds: deliveredReplyIds, deliveredAt: now, changed: true };
+  }
+
+  /** Called when a user connects via Socket.IO to mark offline SENT items as DELIVERED. */
+  async markPendingDeliveredForUser({ tenantId, userId }) {
+    if (!tenantId || !userId) return;
+    const rawUser = await prisma.tenantUser.findFirst({
+      where: { id: userId, tenantId },
+      select: {
+        id: true,
+        role: true,
+        capabilities: { select: { capability: true } },
+      },
+    });
+    if (!rawUser) return;
+    const dbUser = {
+      ...rawUser,
+      capabilities: (rawUser.capabilities || []).map((c) => c.capability),
+    };
+
+    const leader = isLeadership(dbUser);
+    const whereClause = leader
+      ? {
+          tenantId,
+          OR: [{ targetLeaderId: userId }, { assignedToId: userId }, { targetLeaderId: null }],
+        }
+      : { tenantId, raisedById: userId };
+
+    const candidateMessages = await prisma.cxoMessage.findMany({
+      where: whereClause,
+      select: {
+        id: true,
+        raisedById: true,
+        targetLeaderId: true,
+        assignedToId: true,
+        deliveredAt: true,
+        replies: {
+          where: { authorId: { not: userId }, deliveryStatus: 'SENT' },
+          select: { id: true },
+        },
+      },
+    });
+
+    for (const msg of candidateMessages) {
+      const needsRoot = msg.raisedById !== userId && !msg.deliveredAt;
+      if (needsRoot || msg.replies.length > 0) {
+        await this.markDelivered({
+          tenantId,
+          user: dbUser,
+          id: msg.id,
+          replyIds: msg.replies.map((r) => r.id),
+        }).catch(() => {});
+      }
+    }
+  }
+
+  async markRead({ tenantId, user, id, replyIds = null }) {
+    const msg = await prisma.cxoMessage.findFirst({
+      where: { id, tenantId },
+      select: {
+        id: true,
+        raisedById: true,
+        targetLeaderId: true,
+        assignedToId: true,
+        deliveredAt: true,
+        readByEmployeeAt: true,
+        readByLeadershipAt: true,
+      },
+    });
+    if (!msg) throw Object.assign(new Error('Message not found'), { status: 404 });
+
+    const isOwner = msg.raisedById === user.id;
+    const leaderOk = !isOwner && isLeadership(user);
+    if (!isOwner && !leaderOk) {
+      throw Object.assign(new Error('You do not have access to this message'), { status: 403 });
+    }
+    if (leaderOk && msg.targetLeaderId && msg.targetLeaderId !== user.id && msg.assignedToId !== user.id) {
+      throw Object.assign(new Error('You do not have access to this message'), { status: 403 });
+    }
+
+    const now = new Date();
+    const unreadReplies = await prisma.cxoMessageReply.findMany({
+      where: {
+        tenantId,
+        messageId: id,
+        authorId: { not: user.id },
+        deliveryStatus: { not: 'READ' },
+        ...(Array.isArray(replyIds) && replyIds.length > 0 ? { id: { in: replyIds } } : {}),
+      },
+      select: { id: true, deliveredAt: true },
+    });
+
+    const readReplyIds = unreadReplies.map((r) => r.id);
+    const field = isOwner ? 'readByEmployeeAt' : 'readByLeadershipAt';
+    const needsMessageStamp = !msg[field] || (!isOwner && !msg.deliveredAt);
+
+    if (!needsMessageStamp && readReplyIds.length === 0) {
+      return { submissionId: id, replyIds: [], side: isOwner ? 'employee' : 'leadership', readAt: msg[field] || now, changed: false };
+    }
+
+    await prisma.$transaction(async (tx) => {
+      if (needsMessageStamp) {
+        await tx.cxoMessage.update({
+          where: { id },
+          data: {
+            ...(msg[field] ? {} : { [field]: now }),
+            ...(!isOwner && !msg.deliveredAt ? { deliveredAt: now } : {}),
+          },
+        });
+      }
+
+      if (readReplyIds.length > 0) {
+        const missingDeliveredIds = unreadReplies.filter((r) => !r.deliveredAt).map((r) => r.id);
+        const alreadyDeliveredIds = unreadReplies.filter((r) => Boolean(r.deliveredAt)).map((r) => r.id);
+
+        if (missingDeliveredIds.length > 0) {
+          await tx.cxoMessageReply.updateMany({
+            where: { id: { in: missingDeliveredIds }, tenantId },
+            data: { deliveryStatus: 'READ', deliveredAt: now, readAt: now },
+          });
+        }
+        if (alreadyDeliveredIds.length > 0) {
+          await tx.cxoMessageReply.updateMany({
+            where: { id: { in: alreadyDeliveredIds }, tenantId },
+            data: { deliveryStatus: 'READ', readAt: now },
+          });
+        }
+      }
+    });
+
+    const eventId = makeEventId('cxo-read');
+    const side = isOwner ? 'employee' : 'leadership';
+    const recipients = await this.resolveAuthorizedRecipients(tenantId, msg, [user.id]);
+
+    for (const uid of recipients) {
+      emitToUser(tenantId, uid, 'cxo:message:read', {
+        eventId,
+        submissionId: id,
+        messageId: id,
+        replyIds: readReplyIds,
+        side,
+        readerId: isOwner && msg.isAnonymous && uid !== user.id ? null : user.id,
+        deliveryStatus: 'READ',
+        readAt: now,
+      });
+      emitToUser(tenantId, uid, 'cxo:submission:read', {
+        eventId: `${eventId}-sub`,
+        id,
+        side,
+        readAt: now,
+      });
+    }
+
+    await publishCxoEvent(CXO_EVENTS.MESSAGE_READ, {
+      eventId,
+      tenantId,
+      submissionId: id,
+      replyIds: readReplyIds,
+      side,
+      readAt: now.toISOString(),
+    });
+
+    return { submissionId: id, replyIds: readReplyIds, side, readAt: now, changed: true };
+  }
+
+  async addReply({ tenantId, user, id, body, clientId = null }) {
     const msg = await prisma.cxoMessage.findFirst({
       where: { id, tenantId },
       select: {
@@ -461,33 +791,83 @@ export class CxoService {
     if (!isOwner && !asLeader) {
       throw Object.assign(new Error('You do not have access to this message'), { status: 403 });
     }
+    if (asLeader && !isOwner && msg.targetLeaderId && msg.targetLeaderId !== user.id && msg.assignedToId !== user.id) {
+      throw Object.assign(new Error('You do not have access to this message'), { status: 403 });
+    }
     if (msg.status === 'CLOSED') {
       throw Object.assign(new Error('This submission is closed'), { status: 400 });
     }
 
-    const isLeadershipResponse = !isOwner && asLeader;
-
-    const [reply, updatedMsg] = await prisma.$transaction([
-      prisma.cxoMessageReply.create({
-        data: { tenantId, messageId: id, authorId: user.id, body, isLeadershipResponse },
+    if (clientId) {
+      const existingReply = await prisma.cxoMessageReply.findFirst({
+        where: { tenantId, clientId },
         include: { author: replyAuthorSelect },
-      }),
-      prisma.cxoMessage.update({
-        where: { id },
-        data: {
-          lastReplyAt: new Date(),
-          ...(isLeadershipResponse
-            ? { status: 'REPLIED', assignedToId: msg.assignedToId ?? user.id, readByEmployeeAt: null }
-            : { readByLeadershipAt: null }),
-        },
-        include: {
-          raisedBy: senderSelect,
-          targetLeader: leaderSelect,
-          assignedTo: leaderSelect,
-          _count: { select: { replies: true } },
-        },
-      }),
-    ]);
+      });
+      if (existingReply) {
+        if (existingReply.messageId !== id) {
+          throw Object.assign(new Error('Duplicate client message identifier'), { status: 409 });
+        }
+        return toWireReply(existingReply, user.id, msg);
+      }
+    }
+
+    const isLeadershipResponse = !isOwner && asLeader;
+    const oppositeTargets = isLeadershipResponse
+      ? [msg.raisedById]
+      : (msg.assignedToId || msg.targetLeaderId)
+        ? [msg.assignedToId, msg.targetLeaderId].filter(Boolean)
+        : (await this.listLeaders(tenantId)).map((l) => l.id);
+
+    const anyRecipientOnline = oppositeTargets.some(
+      (uid) => uid !== user.id && isCxoUserOnline(tenantId, uid)
+    );
+    const now = new Date();
+    const initialStatus = anyRecipientOnline ? 'DELIVERED' : 'SENT';
+    const initialDeliveredAt = anyRecipientOnline ? now : null;
+
+    let reply;
+    let updatedMsg;
+    try {
+      [reply, updatedMsg] = await prisma.$transaction([
+        prisma.cxoMessageReply.create({
+          data: {
+            tenantId,
+            messageId: id,
+            authorId: user.id,
+            body,
+            isLeadershipResponse,
+            clientId: clientId || null,
+            deliveryStatus: initialStatus,
+            deliveredAt: initialDeliveredAt,
+          },
+          include: { author: replyAuthorSelect },
+        }),
+        prisma.cxoMessage.update({
+          where: { id },
+          data: {
+            lastReplyAt: now,
+            ...(isLeadershipResponse
+              ? { status: 'REPLIED', assignedToId: msg.assignedToId ?? user.id, readByEmployeeAt: null }
+              : { readByLeadershipAt: null }),
+          },
+          include: {
+            raisedBy: senderSelect,
+            targetLeader: leaderSelect,
+            assignedTo: leaderSelect,
+            _count: { select: { replies: true } },
+          },
+        }),
+      ]);
+    } catch (err) {
+      if (clientId && err?.code === 'P2002') {
+        const dup = await prisma.cxoMessageReply.findFirst({
+          where: { tenantId, clientId, messageId: id },
+          include: { author: replyAuthorSelect },
+        });
+        if (dup) return toWireReply(dup, user.id, msg);
+      }
+      throw err;
+    }
 
     const wire = toWireReply(reply, user.id, msg);
     const eventId = makeEventId('cxo-rep');
@@ -503,6 +883,30 @@ export class CxoService {
       const replyWire = toWireReply(reply, userId, msg);
       const subWire = toWire(updatedMsg, userId);
 
+      if (userId === user.id) {
+        emitToUser(tenantId, userId, 'cxo:message:sent', {
+          eventId: `${eventId}-sent`,
+          submissionId: id,
+          messageId: id,
+          clientId: replyWire.clientId,
+          deliveryStatus: replyWire.deliveryStatus,
+          createdAt: replyWire.createdAt,
+          reply: replyWire,
+          submission: subWire,
+        });
+      }
+
+      emitToUser(tenantId, userId, 'cxo:message:new', {
+        eventId,
+        kind: 'reply',
+        messageId: id,
+        submissionId: id,
+        clientId: replyWire.clientId,
+        reply: replyWire,
+        submission: subWire,
+        previousStatus: msg.status,
+      });
+
       emitToUser(tenantId, userId, 'cxo:reply:new', {
         eventId,
         messageId: id,
@@ -513,6 +917,18 @@ export class CxoService {
       });
       emitToUser(tenantId, userId, 'cxo:reply', { messageId: id, reply: replyWire });
 
+      if (initialStatus === 'DELIVERED') {
+        emitToUser(tenantId, userId, 'cxo:message:delivered', {
+          eventId: `${eventId}-dlv`,
+          submissionId: id,
+          messageId: id,
+          replyIds: [reply.id],
+          clientId: replyWire.clientId,
+          deliveryStatus: 'DELIVERED',
+          deliveredAt: initialDeliveredAt,
+        });
+      }
+
       if (msg.status !== updatedMsg.status) {
         emitToUser(tenantId, userId, 'cxo:submission:updated', {
           eventId: `${eventId}-status`,
@@ -522,28 +938,31 @@ export class CxoService {
       }
     }
 
-    // Dispatch persistent notifications only to recipients on the opposite side
-    const notifRecipients = isLeadershipResponse
-      ? [msg.raisedById]
-      : (msg.assignedToId || msg.targetLeaderId)
-        ? [msg.assignedToId, msg.targetLeaderId].filter(Boolean)
-        : (await this.listLeaders(tenantId)).map((l) => l.id);
-
-    for (const userId of new Set(notifRecipients)) {
+    const notifications = [];
+    for (const userId of new Set(oppositeTargets)) {
       if (userId !== user.id) {
-        await createAndPushNotification({
-          tenantId,
+        notifications.push({
           recipientId: userId,
           title: isLeadershipResponse
             ? `CXO Replied: ${msg.ticketNumber}`
-            : `New Follow-up: ${msg.ticketNumber}`,
+            : `New Message: ${msg.ticketNumber}`,
           body: isLeadershipResponse
             ? `${responderLabel} responded to "${msg.subject}".`
-            : `${responderLabel} added a follow-up on "${msg.subject}".`,
+            : `${responderLabel} sent a message on "${msg.subject}".`,
           entityId: msg.id,
         });
       }
     }
+
+    await publishCxoEvent(CXO_EVENTS.MESSAGE_CREATED, {
+      eventId,
+      tenantId,
+      submissionId: id,
+      replyId: reply.id,
+      authorId: user.id,
+      deliveryStatus: initialStatus,
+      notifications,
+    });
 
     return wire;
   }
@@ -614,6 +1033,7 @@ export class CxoService {
       }
     }
 
+    const notifications = [];
     if (status && msg.raisedById !== user.id) {
       const readableStatus =
         status === 'ACKNOWLEDGED'
@@ -623,8 +1043,7 @@ export class CxoService {
             : status === 'CLOSED'
               ? 'Closed'
               : 'Awaiting Review';
-      await createAndPushNotification({
-        tenantId,
+      notifications.push({
         recipientId: msg.raisedById,
         title: `CXO Submission ${readableStatus}: ${msg.ticketNumber}`,
         body: `"${msg.subject}" is now marked as ${readableStatus}.`,
@@ -633,14 +1052,22 @@ export class CxoService {
     }
 
     if (assignedToId && assignedToId !== msg.assignedToId && assignedToId !== user.id) {
-      await createAndPushNotification({
-        tenantId,
+      notifications.push({
         recipientId: assignedToId,
         title: `Assigned CXO Submission: ${msg.ticketNumber}`,
         body: `You were assigned "${msg.subject}".`,
         entityId: msg.id,
       });
     }
+
+    await publishCxoEvent(CXO_EVENTS.SUBMISSION_UPDATED, {
+      eventId,
+      tenantId,
+      submissionId: updated.id,
+      status: updated.status,
+      assignedToId: updated.assignedToId,
+      notifications,
+    });
 
     return toWire(updated, user.id);
   }
@@ -701,6 +1128,13 @@ export class CxoService {
         previousStatus: msg.status,
       });
     }
+
+    await publishCxoEvent(CXO_EVENTS.SUBMISSION_DELETED, {
+      eventId,
+      tenantId,
+      submissionId: msg.id,
+      ticketNumber: msg.ticketNumber,
+    });
 
     return { deleted: true, id: msg.id, ticketNumber: msg.ticketNumber };
   }

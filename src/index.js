@@ -8,6 +8,7 @@ import { initKafkaProducer, isKafkaProducerReady } from './lib/kafka.js';
 import { initGalleryKafkaConsumer } from './services/galleryKafkaConsumer.service.js';
 import { syncFromPostgres } from './services/galleryMongo.service.js';
 import { initChatKafkaConsumer } from './services/messageKafkaConsumer.service.js';
+import { initCxoKafkaConsumer } from './services/cxoKafka.service.js';
 import { syncMessagesFromPostgres } from './services/messageMongo.service.js';
 
 const server = createServer(app);
@@ -66,14 +67,15 @@ server.listen(env.port, async () => {
   const kafkaTask = (async () => {
     try {
       const producer = await initKafkaProducer();
-      const [galleryConsumer, chatConsumer] = await Promise.all([
+      const [galleryConsumer, chatConsumer, cxoConsumer] = await Promise.all([
         initGalleryKafkaConsumer(),
         initChatKafkaConsumer(),
+        initCxoKafkaConsumer(),
       ]);
-      const ready = Boolean(producer && galleryConsumer && chatConsumer);
+      const ready = Boolean(producer && galleryConsumer && chatConsumer && cxoConsumer);
       if (ready) {
         console.log(` 📨 Apache Kafka: Producer & Consumers Active [Docker Broker: ${env.kafkaBrokers.join(', ')}]`);
-        console.log(`    - Topics: ${env.kafkaTopicGallery}, ${env.kafkaTopicChat}`);
+        console.log(`    - Topics: ${env.kafkaTopicGallery}, ${env.kafkaTopicChat}, ${env.kafkaTopicCxo}`);
       }
       return ready;
     } catch (err) {

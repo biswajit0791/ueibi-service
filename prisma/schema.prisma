@@ -328,6 +328,7 @@ model TenantUser {
   status             UserStatus @default(INVITED)
   /// Stamped on each successful login. Null means never recorded.
   lastLoginAt         DateTime?
+  lastSeenAt          DateTime?
   activeSessionAt     DateTime?
   activeSessionDevice String?
   activeSessionIp     String?
@@ -2839,7 +2840,8 @@ model CxoMessage {
   closedAt    DateTime?
   lastReplyAt DateTime?
 
-  // Unread bookkeeping, one side each.
+  // Unread & delivery bookkeeping, one side each.
+  deliveredAt        DateTime?
   readByEmployeeAt   DateTime?
   readByLeadershipAt DateTime?
 
@@ -2868,15 +2870,26 @@ model CxoMessageReply {
   authorId String
   author   TenantUser @relation("CxoReplyAuthor", fields: [authorId], references: [id], onDelete: Cascade)
 
-  body                 String  @db.Text
+  body                 String            @db.Text
   // Distinguishes an official response from the employee's follow-up, so the
   // UI can style it and status transitions can key off it.
-  isLeadershipResponse Boolean @default(false)
+  isLeadershipResponse Boolean           @default(false)
+  clientId             String?
+  deliveryStatus       CxoDeliveryStatus @default(SENT)
+  deliveredAt          DateTime?
+  readAt               DateTime?
 
   createdAt DateTime @default(now())
 
+  @@unique([tenantId, clientId])
   @@index([messageId, createdAt])
   @@map("cxo_message_replies")
+}
+
+enum CxoDeliveryStatus {
+  SENT
+  DELIVERED
+  READ
 }
 
 enum CxoCategory {

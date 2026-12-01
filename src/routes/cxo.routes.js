@@ -67,6 +67,8 @@ router.get('/cxo/messages/:id', (req, res) => cxoController.getMessage(req, res)
 router.patch('/cxo/messages/:id', (req, res) => cxoController.updateMessage(req, res));
 router.delete('/cxo/messages/:id', (req, res) => cxoController.deleteMessage(req, res));
 router.post('/cxo/messages/:id/replies', (req, res) => cxoController.addReply(req, res));
+router.post('/cxo/messages/:id/delivered', (req, res) => cxoController.markDelivered(req, res));
+router.post('/cxo/messages/:id/read', (req, res) => cxoController.markRead(req, res));
 
 // Capability administration
 router.get('/cxo/capabilities', (req, res) => cxoController.listCapabilityHolders(req, res));
