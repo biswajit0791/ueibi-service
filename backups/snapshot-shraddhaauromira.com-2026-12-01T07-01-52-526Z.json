@@ -1,0 +1,96 @@
+{
+  "targetDomain": "shraddhaauromira.com",
+  "timestamp": "2026-12-01T07:01:52.528Z",
+  "tenant": null,
+  "registration": {
+    "id": "cmx4cd1b3000puua8v2yhb8py",
+    "companyName": "sradhauromira",
+    "companyType": "Private Limited",
+    "organizationStructureId": "cmwaqlyb10000uudohpmul5v0",
+    "domainName": "shraddhaauromira.com",
+    "subdomain": null,
+    "tenantCode": "sradhauromira-a989",
+    "fullName": "chandra sekhar biswal",
+    "designationId": "cmworhj1k0002uurc48es7kqt",
+    "designation": "Director",
+    "email": "chandra@shraddhaauromira.com",
+    "passwordHash": "$2b$10$j1AGRyN.SxQ.azxgrX4ws.Cn3BEgdte57pPf2xqA9ePrAiNGi/86m",
+    "logoUrl": null,
+    "financeEmail": null,
+    "financeName": null,
+    "financeNotRequired": true,
+    "hrEmail": null,
+    "hrName": null,
+    "hrNotRequired": true,
+    "additionalLicenses": 9,
+    "acceptedTermsAt": "2026-12-01T06:54:15.517Z",
+    "gstEnabled": true,
+    "gstin": null,
+    "licenseQuantity": 10,
+    "unitPrice": "3999",
+    "couponId": null,
+    "discountAmount": "0",
+    "subtotalAmount": "39990",
+    "gstRate": "0.18",
+    "gstAmount": "7198.2",
+    "totalAmount": "47188.2",
+    "paymentMethod": "ONLINE",
+    "paymentReference": null,
+    "chequeNumber": null,
+    "chequeDate": null,
+    "chequeBankName": null,
+    "chequeProofUrl": null,
+    "transactionId": null,
+    "financeApprovedAt": null,
+    "razorpayOrderId": null,
+    "razorpayPaymentId": null,
+    "razorpaySignature": null,
+    "paymentVerifiedAt": null,
+    "activatedAt": null,
+    "paidDurationMonths": 12,
+    "freeDurationMonths": 0,
+    "totalDurationMonths": 12,
+    "subscriptionStartsAt": "2026-12-01T06:54:15.272Z",
+    "subscriptionEndsAt": "2027-12-01T06:54:15.272Z",
+    "promotionId": null,
+    "promoCode": null,
+    "promotionName": null,
+    "status": "PENDING_FINANCE_REVIEW",
+    "paymentStatus": "PENDING",
+    "createdAt": "2026-12-01T06:54:15.519Z",
+    "updatedAt": "2026-12-01T06:54:15.519Z"
+  },
+  "users": [],
+  "identifiedReport": [
+    {
+      "table": "tenant_users",
+      "count": 0,
+      "description": "Tenant User accounts"
+    },
+    {
+      "table": "registration_action_tokens",
+      "count": 1,
+      "description": "Registration tokens"
+    },
+    {
+      "table": "registration_verifications",
+      "count": 0,
+      "description": "Registration verifications"
+    },
+    {
+      "table": "notification_logs",
+      "count": 5,
+      "description": "Notification dispatch logs"
+    },
+    {
+      "table": "company_registrations",
+      "count": 1,
+      "description": "Company registration record"
+    },
+    {
+      "table": "email_verifications",
+      "count": 3,
+      "description": "OTP & Email verification challenges"
+    }
+  ]
+}

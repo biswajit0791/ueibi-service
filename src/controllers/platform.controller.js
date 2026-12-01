@@ -1247,15 +1247,16 @@ export async function listOnboarding(req, res, next) {
       prisma.companyRegistration.findMany({
         where,
         select: {
-          id: true, companyName: true, companyType: true, domainName: true,
+          id: true, companyName: true, companyType: true, domainName: true, subdomain: true,
           tenantCode: true, fullName: true, designation: true, email: true,
-          financeEmail: true, hrEmail: true, gstin: true,
+          financeEmail: true, hrEmail: true, gstEnabled: true, gstin: true,
           licenseQuantity: true, totalAmount: true, paymentMethod: true,
           paymentStatus: true, paymentReference: true, chequeNumber: true,
-          chequeDate: true, transactionId: true, paymentVerifiedAt: true,
+          chequeDate: true, chequeBankName: true, chequeProofUrl: true,
+          transactionId: true, paymentVerifiedAt: true,
           status: true, financeApprovedAt: true, activatedAt: true,
           createdAt: true, updatedAt: true,
-          tenant: { select: { id: true, companyName: true, status: true } },
+          tenant: { select: { id: true, companyName: true, status: true, subdomain: true } },
         },
         orderBy: { createdAt: 'asc' },   // stable queue order: row positions remain stable upon updates
         skip,

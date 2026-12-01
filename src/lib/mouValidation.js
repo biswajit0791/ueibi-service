@@ -49,6 +49,54 @@ export function normalizeDomain(input) {
     .replace(/:\d+$/, '');
 }
 
+const RESERVED_SUBDOMAINS = new Set([
+  'www', 'api', 'app', 'admin', 'platform', 'auth', 'login', 'signup', 'register',
+  'mail', 'smtp', 'imap', 'support', 'help', 'billing', 'docs', 'status', 'static',
+  'cdn', 'assets', 'media', 'karyam', 'ueibi', 'ekaryam', 'root', 'system',
+]);
+
+export function normalizeSubdomain(input) {
+  if (!input || typeof input !== 'string') return '';
+  return input
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\..*$/, '')
+    .replace(/[^a-z0-9-]/g, '');
+}
+
+export function validateSubdomainSyntax(rawSubdomain) {
+  if (rawSubdomain == null || String(rawSubdomain).trim() === '') {
+    return { valid: true, normalizedSubdomain: null };
+  }
+  const raw = String(rawSubdomain).trim().toLowerCase();
+  if (!/^[a-z0-9-]+$/.test(raw)) {
+    return {
+      valid: false,
+      message: 'Subdomain may only contain lowercase letters, numbers, and hyphens (-).',
+    };
+  }
+  if (raw.length < 3 || raw.length > 40) {
+    return {
+      valid: false,
+      message: 'Subdomain must be between 3 and 40 characters.',
+    };
+  }
+  if (raw.startsWith('-') || raw.endsWith('-') || raw.includes('--')) {
+    return {
+      valid: false,
+      message: 'Subdomain cannot start/end with a hyphen or contain consecutive hyphens.',
+    };
+  }
+  if (RESERVED_SUBDOMAINS.has(raw)) {
+    return {
+      valid: false,
+      message: `Subdomain "${raw}" is reserved and cannot be used.`,
+    };
+  }
+  return { valid: true, normalizedSubdomain: raw };
+}
+
 /**
  * Extracts the domain portion of an email address.
  */

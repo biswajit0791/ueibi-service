@@ -140,6 +140,8 @@ export async function activateTenantFromRegistration({
         where: { id: registration.id },
         data: {
           status: 'ACTIVE',
+          paymentStatus: 'COMPLETED',
+          paymentVerifiedAt: registration.paymentVerifiedAt || new Date(),
           activatedAt: new Date(),
           paymentMethod: paymentMethod,
           paymentReference: paymentReference || registration.paymentReference,
@@ -153,6 +155,7 @@ export async function activateTenantFromRegistration({
         data: {
           companyName: registration.companyName,
           domainName: registration.domainName,
+          subdomain: registration.subdomain || null,
           tenantCode: registration.tenantCode,
           licenseLimit,
           planEndsAt: endsAt,
@@ -181,7 +184,7 @@ export async function activateTenantFromRegistration({
           startsAt,
           endsAt,
           registrationId: registration.id,
-          promotionId: promo?.id || registration.promotionId || null,
+          promotionId: promo?.id || null,
           paidDurationMonths: paidMonths,
           freeDurationMonths: freeMonths,
           totalDurationMonths: totalMonths,
@@ -221,11 +224,11 @@ export async function activateTenantFromRegistration({
           subtotalAmount: registration.subtotalAmount || (licenseLimit * (registration.unitPrice || env.licenseUnitPrice)),
           couponId: registration.couponId || null,
           couponCode: registration.coupon?.code || null,
-          discountAmount: registration.discountAmount || 0,
-          gstRate: registration.gstRate || env.gstRate,
-          gstAmount: registration.gstAmount || 0,
-          totalAmount: registration.totalAmount || 0,
-          amountPaid: registration.totalAmount || 0,
+          discountAmount: registration.discountAmount != null ? registration.discountAmount : 0,
+          gstRate: registration.gstRate != null ? registration.gstRate : (registration.gstEnabled === false ? 0 : env.gstRate),
+          gstAmount: registration.gstAmount != null ? registration.gstAmount : 0,
+          totalAmount: registration.totalAmount != null ? registration.totalAmount : 0,
+          amountPaid: registration.totalAmount != null ? registration.totalAmount : 0,
           amountRefunded: 0,
           paidDurationMonths: paidMonths,
           freeDurationMonths: freeMonths,
@@ -359,6 +362,12 @@ export async function activateTenantFromRegistration({
             totalAmount: Number(registration.totalAmount || 0),
           },
         },
+      });
+
+      // Mark linked RegistrationDraft as COMPLETED if any
+      await tx.registrationDraft.updateMany({
+        where: { registrationId: registration.id },
+        data: { status: 'COMPLETED' },
       });
 
       return {

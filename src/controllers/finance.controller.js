@@ -95,12 +95,13 @@ export async function getFinanceSummary(req, res, next) {
     const defaultGstRate = await getRegistrationConfig('GST_RATE', env.gstRate || 0.18);
 
     const licenseQuantity = registration.licenseQuantity && registration.licenseQuantity > 0 ? registration.licenseQuantity : 10;
-    const unitPrice = registration.unitPrice ? Number(registration.unitPrice) : defaultUnitPrice;
-    const subtotal = registration.subtotalAmount ? Number(registration.subtotalAmount) : licenseQuantity * unitPrice;
-    const discountAmount = registration.discountAmount ? Number(registration.discountAmount) : 0;
-    const gstRate = registration.gstRate ? Number(registration.gstRate) : defaultGstRate;
-    const gstAmount = registration.gstAmount ? Number(registration.gstAmount) : Math.round((subtotal - discountAmount) * gstRate * 100) / 100;
-    const totalAmount = registration.totalAmount ? Number(registration.totalAmount) : (subtotal - discountAmount + gstAmount);
+    const years = registration.paidDurationMonths ? Math.max(1, Math.round(registration.paidDurationMonths / 12)) : 1;
+    const unitPrice = registration.unitPrice != null ? Number(registration.unitPrice) : defaultUnitPrice;
+    const subtotal = registration.subtotalAmount != null ? Number(registration.subtotalAmount) : licenseQuantity * unitPrice * years;
+    const discountAmount = registration.discountAmount != null ? Number(registration.discountAmount) : 0;
+    const gstRate = registration.gstRate != null ? Number(registration.gstRate) : (registration.gstEnabled === false ? 0 : defaultGstRate);
+    const gstAmount = registration.gstAmount != null ? Number(registration.gstAmount) : Math.round((subtotal - discountAmount) * gstRate * 100) / 100;
+    const totalAmount = registration.totalAmount != null ? Number(registration.totalAmount) : (subtotal - discountAmount + gstAmount);
     const onlinePaymentMode = env.razorpayKeyId.startsWith('rzp_test_') ? 'test' : 'live';
 
     const paidDurationMonths = registration.paidDurationMonths || 12;
@@ -183,25 +184,81 @@ export async function getFinanceSummary(req, res, next) {
   }
 }
 
+async function revalidateRegistrationCouponAndPricing(registration) {
+  const quantity = registration.licenseQuantity && registration.licenseQuantity > 0 ? registration.licenseQuantity : 10;
+  const years = registration.paidDurationMonths ? Math.max(1, Math.round(registration.paidDurationMonths / 12)) : 1;
+
+  if (!registration.couponId || !registration.coupon) {
+    return { error: 'A valid coupon code is required before payment or workspace activation.' };
+  }
+
+  const couponErr = couponValidationError(registration.coupon, {
+    companyName: registration.companyName,
+    totalLicenses: quantity,
+    requireCompanyMatch: true,
+  });
+  if (couponErr) {
+    return { error: couponErr };
+  }
+
+  if (registration.coupon.companyName || registration.coupon.usageLimit === 1) {
+    const activeClaim = await prisma.companyRegistration.findFirst({
+      where: {
+        couponId: registration.coupon.id,
+        id: { not: registration.id },
+        status: 'ACTIVE',
+      },
+      select: { id: true },
+    });
+    if (activeClaim) {
+      return { error: 'This coupon has already been redeemed by an active organization.' };
+    }
+  }
+
+  const defaultUnitPrice = await getRegistrationConfig('LICENSE_UNIT_PRICE', env.licenseUnitPrice || 5000);
+  const defaultGstRate = await getRegistrationConfig('GST_RATE', env.gstRate || 0.18);
+  const pricing = computePricing({
+    quantity,
+    unitPrice: registration.unitPrice != null ? Number(registration.unitPrice) : defaultUnitPrice,
+    coupon: registration.coupon,
+    gstRate: registration.gstRate != null ? Number(registration.gstRate) : (registration.gstEnabled === false ? 0 : defaultGstRate),
+    years,
+  });
+
+  return { error: null, pricing, quantity, years };
+}
+
 export async function pricingPreview(req, res, next) {
   try {
     const actionToken = await resolveFinanceToken(req, res);
     if (!actionToken) return;
     const { registration } = actionToken;
 
+    const { error: couponErr, pricing } = await revalidateRegistrationCouponAndPricing(registration);
+    if (pricing) {
+      return res.json({
+        ...pricing,
+        couponValid: !couponErr,
+        couponCode: registration.coupon?.code || null,
+        couponError: couponErr,
+      });
+    }
+
     const quantity = registration.licenseQuantity && registration.licenseQuantity > 0 ? registration.licenseQuantity : 10;
-    const pricing = computePricing({
+    const years = registration.paidDurationMonths ? Math.max(1, Math.round(registration.paidDurationMonths / 12)) : 1;
+    const fallbackPricing = computePricing({
       quantity,
-      unitPrice: registration.unitPrice ? Number(registration.unitPrice) : env.licenseUnitPrice,
-      coupon: registration.coupon,
-      gstRate: registration.gstRate ? Number(registration.gstRate) : env.gstRate,
+      unitPrice: registration.unitPrice != null ? Number(registration.unitPrice) : env.licenseUnitPrice,
+      coupon: null,
+      gstRate: registration.gstRate != null ? Number(registration.gstRate) : (registration.gstEnabled === false ? 0 : env.gstRate),
+      years,
     });
 
     res.json({
-      ...pricing,
-      couponValid: Boolean(registration.coupon),
+      ...fallbackPricing,
+      couponValid: false,
       couponCode: registration.coupon?.code || null,
-      couponError: null,
+      couponError: couponErr,
     });
   } catch (err) {
     next(err);
@@ -239,6 +296,11 @@ export async function approve(req, res, next) {
       return res.status(400).json({ error: 'Validation failed', details: parsed.error.issues });
     }
 
+    const reval = await revalidateRegistrationCouponAndPricing(registration);
+    if (reval.error) {
+      return res.status(400).json({ error: reval.error });
+    }
+
     // Only CHEQUE payments reach this code path now
     const paymentReference = `CHQ-PENDING-${Date.now().toString(36).toUpperCase()}`;
 
@@ -247,6 +309,10 @@ export async function approve(req, res, next) {
       data: {
         paymentMethod: 'CHEQUE',
         paymentReference,
+        discountAmount: reval.pricing.discountAmount,
+        subtotalAmount: reval.pricing.subtotal,
+        gstAmount: reval.pricing.gstAmount,
+        totalAmount: reval.pricing.total,
         status: 'PENDING_CHEQUE_CONFIRMATION',
         financeApprovedAt: new Date(),
       },
@@ -259,7 +325,7 @@ export async function approve(req, res, next) {
       subject: `Finance Awaiting Cheque: ${registration.companyName}`,
       message: `Finance has reviewed pricing for ${registration.companyName} and marked it pending cheque confirmation.`,
       actionRole: 'FINANCE',
-      actionUrl: `${env.frontendOrigin}/finance/registrations/${actionToken.tokenHash}`,
+      actionUrl: `${env.frontendOrigin}/finance/registrations/${req.params.token}`,
     });
 
     return res.json({ status: 'PENDING_CHEQUE_CONFIRMATION', paymentReference });
@@ -282,6 +348,23 @@ export async function confirmCheque(req, res, next) {
       return res.status(400).json({ error: 'Validation failed', details: parsed.error.issues });
     }
     const data = parsed.data;
+
+    // Independently revalidate coupon before activating workspace via cheque
+    const reval = await revalidateRegistrationCouponAndPricing(registration);
+    if (reval.error) {
+      return res.status(400).json({ error: reval.error });
+    }
+
+    // Ensure registration totals match server-verified coupon calculation
+    await prisma.companyRegistration.update({
+      where: { id: registration.id },
+      data: {
+        discountAmount: reval.pricing.discountAmount,
+        subtotalAmount: reval.pricing.subtotal,
+        gstAmount: reval.pricing.gstAmount,
+        totalAmount: reval.pricing.total,
+      },
+    });
 
     // Automatic Tenant Activation upon Cheque Confirmation
     const activationResult = await activateTenantFromRegistration({
@@ -325,15 +408,22 @@ export async function createOrder(req, res, next) {
       return res.status(409).json({ error: 'Registration is not pending Finance review' });
     }
 
-    // Server-authoritative pricing based on CMD registration choices
-    const quantity = registration.licenseQuantity && registration.licenseQuantity > 0 ? registration.licenseQuantity : 10;
-    const defaultUnitPrice = await getRegistrationConfig('LICENSE_UNIT_PRICE', env.licenseUnitPrice || 5000);
-    const defaultGstRate = await getRegistrationConfig('GST_RATE', env.gstRate || 0.18);
-    const pricing = computePricing({
-      quantity,
-      unitPrice: registration.unitPrice ? Number(registration.unitPrice) : defaultUnitPrice,
-      coupon: registration.coupon,
-      gstRate: registration.gstRate ? Number(registration.gstRate) : defaultGstRate,
+    // Server-authoritative coupon revalidation & pricing calculation
+    const reval = await revalidateRegistrationCouponAndPricing(registration);
+    if (reval.error) {
+      return res.status(400).json({ error: reval.error });
+    }
+    const { pricing, quantity } = reval;
+
+    // Keep persisted amounts aligned with server-verified coupon pricing
+    await prisma.companyRegistration.update({
+      where: { id: registration.id },
+      data: {
+        discountAmount: pricing.discountAmount,
+        subtotalAmount: pricing.subtotal,
+        gstAmount: pricing.gstAmount,
+        totalAmount: pricing.total,
+      },
     });
 
     const amountInPaise = Math.round(pricing.total * 100);
@@ -435,16 +525,12 @@ export async function verifyPayment(req, res, next) {
       return res.status(400).json({ error: 'Payment verification failed — signature mismatch' });
     }
 
-    // ── 2. Server-authoritative pricing based on CMD choices ──
-    const quantity = registration.licenseQuantity && registration.licenseQuantity > 0 ? registration.licenseQuantity : 10;
-    const defaultUnitPrice = await getRegistrationConfig('LICENSE_UNIT_PRICE', env.licenseUnitPrice || 5000);
-    const defaultGstRate = await getRegistrationConfig('GST_RATE', env.gstRate || 0.18);
-    const pricing = computePricing({
-      quantity,
-      unitPrice: registration.unitPrice ? Number(registration.unitPrice) : defaultUnitPrice,
-      coupon: registration.coupon,
-      gstRate: registration.gstRate ? Number(registration.gstRate) : defaultGstRate,
-    });
+    // ── 2. Independently revalidate coupon & recompute server-authoritative pricing ──
+    const reval = await revalidateRegistrationCouponAndPricing(registration);
+    if (reval.error) {
+      return res.status(400).json({ error: reval.error });
+    }
+    const { pricing } = reval;
 
     // ── 3. Cross-check Razorpay order amount & registration ownership ──
     const razorpay = getRazorpay();
@@ -479,6 +565,10 @@ export async function verifyPayment(req, res, next) {
         razorpayOrderId: data.razorpay_order_id,
         razorpayPaymentId: data.razorpay_payment_id,
         razorpaySignature: data.razorpay_signature,
+        discountAmount: pricing.discountAmount,
+        subtotalAmount: pricing.subtotal,
+        gstAmount: pricing.gstAmount,
+        totalAmount: pricing.total,
         paymentVerifiedAt: new Date(),
         financeApprovedAt: new Date(),
       },
