@@ -242,6 +242,20 @@ export function initSocket(server) {
       }
     });
 
+    // HR Policies room: restricted strictly to elevated HR/Admin/Management roles
+    const hrPolicyRoles = new Set(['SUPER_ADMIN', 'ADMIN', 'HR', 'CMD', 'LEADERSHIP', 'OWNER', 'DIRECTOR']);
+    const isAuthorizedHrPolicies = () => hrPolicyRoles.has(String(authRole || '').toUpperCase());
+    if (isAuthorizedHrPolicies()) {
+      socket.join(`tenant:${authTenantId}:policies:hr`);
+    }
+    socket.on('join_hr_policies', () => {
+      if (isAuthorizedHrPolicies()) {
+        socket.join(`tenant:${authTenantId}:policies:hr`);
+      } else {
+        socket.leave(`tenant:${authTenantId}:policies:hr`);
+      }
+    });
+
     registerChatHandlers(socket, { tenantId: authTenantId, userId: authUserId });
     registerCxoSocketHandlers(socket, { tenantId: authTenantId, userId: authUserId });
 
@@ -273,6 +287,12 @@ export function emitToUser(tenantId, userId, event, payload) {
 export function emitToCxoSubmissionRoom(tenantId, submissionId, event, payload) {
   if (io && tenantId && submissionId) {
     io.to(`tenant:${tenantId}:cxo:submission:${submissionId}`).emit(event, payload);
+  }
+}
+
+export function emitToHrPolicies(tenantId, event, payload) {
+  if (io && tenantId) {
+    io.to(`tenant:${tenantId}:policies:hr`).emit(event, payload);
   }
 }
 

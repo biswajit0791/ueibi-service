@@ -176,10 +176,14 @@ export function validateFullName(name) {
   return { valid: true, value: trimmed };
 }
 
+const RESERVED_DOMAIN_TLDS = new Set([
+  'local', 'localhost', 'invalid', 'test', 'example', 'internal', 'arpa', 'lan', 'home',
+]);
+
 /**
  * Validates domain syntax and eligibility:
  * - Proper FQDN format
- * - Rejects public free webmail domains
+ * - Rejects reserved local/example TLDs and public free webmail domains
  */
 export function validateDomainSyntax(rawDomain) {
   if (!rawDomain || typeof rawDomain !== 'string') {
@@ -195,19 +199,22 @@ export function validateDomainSyntax(rawDomain) {
   if (domain.includes(' ') || domain.includes('@')) {
     return { valid: false, message: 'Domain cannot contain spaces or "@" symbols.' };
   }
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(domain)) {
+    return { valid: false, message: 'IP addresses are not permitted. Please enter an official domain name.' };
+  }
   // Must match FQDN syntax: labels separated by dots, ending with valid TLD
   const fqdnPattern = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/i;
   if (!fqdnPattern.test(domain)) {
     return {
       valid: false,
-      message: 'Invalid domain syntax. Must be a valid internet domain (e.g. acme.com or yourcompany.in).',
+      message: 'Invalid domain syntax. Please enter a valid internet domain.',
     };
   }
 
   const parts = domain.split('.');
-  const tld = parts[parts.length - 1];
-  if (!/^[a-z]{2,}$/i.test(tld)) {
-    return { valid: false, message: 'Invalid top-level domain (TLD).' };
+  const tld = parts[parts.length - 1].toLowerCase();
+  if (!/^[a-z]{2,}$/i.test(tld) || RESERVED_DOMAIN_TLDS.has(tld)) {
+    return { valid: false, message: `Invalid or reserved top-level domain (.${tld}).` };
   }
 
   if (PUBLIC_WEBMAIL_DOMAINS.has(domain)) {
@@ -221,21 +228,10 @@ export function validateDomainSyntax(rawDomain) {
 }
 
 /**
- * Checks DNS MX records for the given domain with a timeout.
- * Falls back to A record resolution per RFC 5321 if MX is not explicitly specified.
+ * Checks real DNS MX (with A / AAAA fallback per RFC 5321) for the given domain with a timeout.
  */
 export async function checkDomainMxRecords(domain, timeoutMs = 4000) {
-  // Allow test domains in test mode or local testing
-  if (
-    process.env.NODE_ENV === 'test' ||
-    domain.endsWith('.test') ||
-    domain.endsWith('.example') ||
-    domain === 'testcompany.com' ||
-    domain === 'shraddhaauromira.com'
-  ) {
-    return { valid: true, hasMx: true, isTestBypass: true };
-  }
-
+  let timedOut = false;
   const resolvePromise = (async () => {
     try {
       const mxRecords = await dns.resolveMx(domain);
@@ -243,19 +239,26 @@ export async function checkDomainMxRecords(domain, timeoutMs = 4000) {
         return { valid: true, hasMx: true, mxCount: mxRecords.length };
       }
     } catch (err) {
-      if (err.code === 'ENODATA' || err.code === 'ENOTFOUND') {
-        // Fallback to A record (RFC 5321 §5.1)
+      if (err.code === 'ENODATA' || err.code === 'ENOTFOUND' || err.code === 'ENOTIMP') {
+        // Fallback to A / AAAA records (RFC 5321 §5.1)
         try {
           const aRecords = await dns.resolve4(domain);
           if (aRecords && aRecords.length > 0) {
             return { valid: true, hasMx: true, fallbackA: true };
           }
         } catch {
-          return {
-            valid: false,
-            hasMx: false,
-            message: `Domain "${domain}" does not have active DNS MX or A records. Please check your domain DNS settings.`,
-          };
+          try {
+            const aaaaRecords = await dns.resolve6(domain);
+            if (aaaaRecords && aaaaRecords.length > 0) {
+              return { valid: true, hasMx: true, fallbackAAAA: true };
+            }
+          } catch {
+            return {
+              valid: false,
+              hasMx: false,
+              message: `Domain "${domain}" has no active DNS MX or host records.`,
+            };
+          }
         }
       }
       return {
@@ -267,24 +270,27 @@ export async function checkDomainMxRecords(domain, timeoutMs = 4000) {
     return {
       valid: false,
       hasMx: false,
-      message: `No active mail exchange (MX) records found for "${domain}".`,
+      message: `No active DNS mail exchange or host records found for "${domain}".`,
     };
   })();
 
   const timeoutPromise = new Promise((resolve) =>
-    setTimeout(
-      () =>
-        resolve({
-          valid: true,
-          hasMx: true,
-          timedOut: true,
-          note: 'DNS lookup timed out; validation allowed to proceed.',
-        }),
-      timeoutMs
-    )
+    setTimeout(() => {
+      timedOut = true;
+      resolve({
+        valid: false,
+        hasMx: false,
+        timedOut: true,
+        message: `DNS verification timed out for "${domain}". Please verify the domain is active and reachable.`,
+      });
+    }, timeoutMs)
   );
 
-  return Promise.race([resolvePromise, timeoutPromise]);
+  const result = await Promise.race([resolvePromise, timeoutPromise]);
+  if (timedOut && result.timedOut) {
+    return result;
+  }
+  return result;
 }
 
 /**

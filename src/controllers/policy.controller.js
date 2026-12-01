@@ -5,10 +5,15 @@ import {
   signPolicySchema,
   assignPolicySchema,
   reminderSchema,
+  sendPolicyMessagesSchema,
   publishPolicySchema,
+  bulkArchivePoliciesSchema,
   policyIdParamSchema,
   listPoliciesQuerySchema,
+  versionHistoryQuerySchema,
   complianceRegistryQuerySchema,
+  pendingComplianceQuerySchema,
+  notificationHistoryQuerySchema,
   policyIdQuerySchema,
   createPolicyVersionSchema,
   restorePolicyVersionSchema,
@@ -81,12 +86,15 @@ export async function listPolicies(req, res, next) {
     if (!parsedQuery.success) {
       return res.status(400).json({ error: 'Validation failed', details: parsedQuery.error.issues });
     }
-    const { status, category, search, page, limit } = parsedQuery.data;
+    const { status, category, search, includeArchived, sortBy, sortOrder, page, limit } = parsedQuery.data;
     const result = await policyService.listPolicies({
       tenantId: req.tenantId,
       status,
       category,
       search,
+      includeArchived,
+      sortBy,
+      sortOrder,
       page: page || 1,
       limit: limit || 50,
     });
@@ -218,6 +226,163 @@ export async function archivePolicy(req, res, next) {
   }
 }
 
+export async function restorePolicy(req, res, next) {
+  try {
+    const parsedParams = policyIdParamSchema.safeParse(req.params);
+    if (!parsedParams.success) {
+      return res.status(400).json({ error: 'Invalid policy ID parameter', details: parsedParams.error.issues });
+    }
+    const { id } = parsedParams.data;
+    const result = await policyService.restorePolicy({
+      tenantId: req.tenantId,
+      user: req.user,
+      id,
+      req,
+    });
+    res.json(result);
+  } catch (err) {
+    if (err.status) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    next(err);
+  }
+}
+
+export async function bulkArchivePolicies(req, res, next) {
+  try {
+    const parsed = bulkArchivePoliciesSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues?.[0]?.message || 'Validation failed', details: parsed.error.issues });
+    }
+    const result = await policyService.bulkArchivePolicies({
+      tenantId: req.tenantId,
+      user: req.user,
+      policyIds: parsed.data.policyIds,
+      req,
+    });
+    res.json(result);
+  } catch (err) {
+    if (err.status) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    next(err);
+  }
+}
+
+export async function uploadPolicyAttachment(req, res, next) {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ error: 'Please select a PDF or DOCX file to upload.' });
+    }
+    res.status(201).json({
+      success: true,
+      fileName: req.file.filename,
+      originalName: req.file.originalname,
+      fileUrl: `/uploads/${req.file.filename}`,
+      path: `/uploads/${req.file.filename}`,
+      mimeType: req.file.mimetype,
+      size: req.file.size,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function downloadPolicyAttachment(req, res, next) {
+  try {
+    const parsedParams = policyIdParamSchema.safeParse(req.params);
+    if (!parsedParams.success) {
+      return res.status(400).json({ error: 'Invalid policy ID parameter' });
+    }
+    const resolved = await policyService.resolvePolicyAttachment({
+      tenantId: req.tenantId,
+      user: req.user,
+      policyId: parsedParams.data.id,
+      versionId: req.query?.versionId ? String(req.query.versionId) : null,
+    });
+    res.setHeader('Content-Type', resolved.mimeType);
+    res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(resolved.originalName)}"`);
+    res.sendFile(resolved.filePath);
+  } catch (err) {
+    if (err.status) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    next(err);
+  }
+}
+
+export async function getVersionHistory(req, res, next) {
+  try {
+    const parsedQuery = versionHistoryQuerySchema.safeParse(req.query || {});
+    if (!parsedQuery.success) {
+      return res.status(400).json({ error: 'Validation failed', details: parsedQuery.error.issues });
+    }
+    const result = await policyService.getVersionHistory({
+      tenantId: req.tenantId,
+      ...parsedQuery.data,
+    });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getComplianceOverview(req, res, next) {
+  try {
+    const parsedQuery = complianceRegistryQuerySchema.safeParse(req.query || {});
+    if (!parsedQuery.success) {
+      return res.status(400).json({ error: 'Validation failed', details: parsedQuery.error.issues });
+    }
+    const result = await policyService.getComplianceOverview({
+      tenantId: req.tenantId,
+      ...parsedQuery.data,
+    });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function sendPolicyMessages(req, res, next) {
+  try {
+    const parsed = sendPolicyMessagesSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.issues?.[0]?.message || 'Validation failed',
+        details: parsed.error.issues,
+      });
+    }
+    const result = await policyService.sendPolicyMessages({
+      tenantId: req.tenantId,
+      user: req.user,
+      data: parsed.data,
+      req,
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    if (err.status) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    next(err);
+  }
+}
+
+export async function getNotificationHistory(req, res, next) {
+  try {
+    const parsedQuery = notificationHistoryQuerySchema.safeParse(req.query || {});
+    if (!parsedQuery.success) {
+      return res.status(400).json({ error: 'Validation failed', details: parsedQuery.error.issues });
+    }
+    const result = await policyService.getNotificationHistory({
+      tenantId: req.tenantId,
+      ...parsedQuery.data,
+    });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function deletePolicy(req, res, next) {
   try {
     const parsedParams = policyIdParamSchema.safeParse(req.params);
@@ -291,14 +456,13 @@ export async function getComplianceRegistry(req, res, next) {
 
 export async function getPendingCompliance(req, res, next) {
   try {
-    const parsedQuery = policyIdQuerySchema.safeParse(req.query);
+    const parsedQuery = pendingComplianceQuerySchema.safeParse(req.query || {});
     if (!parsedQuery.success) {
       return res.status(400).json({ error: 'Validation failed', details: parsedQuery.error.issues });
     }
-    const { policyId } = parsedQuery.data;
     const result = await policyService.getPendingCompliance({
       tenantId: req.tenantId,
-      policyId,
+      ...parsedQuery.data,
     });
     res.json({ items: result });
   } catch (err) {

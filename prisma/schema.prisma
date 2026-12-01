@@ -479,6 +479,7 @@ model TenantUser {
   goalComments        GoalComment[]        @relation("GoalCommentAuthor")
   goalAuditLogs       GoalAuditLog[]       @relation("GoalAuditPerformer")
   notifications       Notification[]       @relation("UserNotifications")
+  sentNotifications   Notification[]       @relation("SentNotifications")
   // Task Dependency relations
   dependencyRequests    TaskDependency[] @relation("DepRequester")
   dependencyAssignments TaskDependency[] @relation("DepTargetManager")
@@ -1569,21 +1570,27 @@ model GoalAuditLog {
 // ── Notifications ──────────────────────────────────────────────────────────
 
 model Notification {
-  id          String     @id @default(cuid())
-  tenantId    String
-  tenant      Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  recipientId String
-  recipient   TenantUser @relation("UserNotifications", fields: [recipientId], references: [id], onDelete: Cascade)
-  type        String // task_update | dep_approved | goal_update | appraisal | leave
-  title       String
-  body        String?    @db.Text
-  entityType  String? // task | goal | appraisal
-  entityId    String?
-  isRead      Boolean    @default(false)
-  createdAt   DateTime   @default(now())
+  id             String      @id @default(cuid())
+  tenantId       String
+  tenant         Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  recipientId    String
+  recipient      TenantUser  @relation("UserNotifications", fields: [recipientId], references: [id], onDelete: Cascade)
+  senderId       String?
+  sender         TenantUser? @relation("SentNotifications", fields: [senderId], references: [id], onDelete: SetNull)
+  type           String // task_update | dep_approved | goal_update | appraisal | leave | policy_reminder | policy_message
+  title          String
+  body           String?     @db.Text
+  entityType     String? // task | goal | appraisal | policy
+  entityId       String?
+  channel        String      @default("Platform Message")
+  deliveryStatus String      @default("SENT")
+  metadata       Json?
+  isRead         Boolean     @default(false)
+  createdAt      DateTime    @default(now())
 
   @@index([recipientId, isRead])
   @@index([tenantId])
+  @@index([tenantId, entityType, createdAt])
   @@map("notifications")
 }
 
@@ -2422,6 +2429,7 @@ model Policy {
   category        String             @default("Compliance") // Compliance, HR Operations, Legal & Ethics, Security, etc.
   status          PolicyStatus       @default(DRAFT)
   version         Int                @default(1)
+  versionString   String             @default("v1.0")
   pdfUrl          String?
   pdfOriginalName String?
   contentHash     String?
@@ -2429,6 +2437,7 @@ model Policy {
   dueDate         DateTime?
   expiryDate      DateTime?
   publishedAt     DateTime?
+  archivedAt      DateTime?
   createdById     String
   createdBy       TenantUser         @relation("PolicyAuthor", fields: [createdById], references: [id])
   publishedById   String?
@@ -2452,7 +2461,7 @@ model PolicyVersion {
   policyId        String
   policy          Policy       @relation(fields: [policyId], references: [id], onDelete: Cascade)
   versionNumber   Int          @default(1)
-  versionString   String       @default("1.0")
+  versionString   String       @default("v1.0")
   title           String
   description     String?      @db.Text
   changeNotes     String?      @db.Text
@@ -2489,8 +2498,9 @@ model PolicyAssignment {
   policyId       String
   policy         Policy                 @relation(fields: [policyId], references: [id], onDelete: Cascade)
   userId         String
-  user           TenantUser             @relation("UserPolicyAssignments", fields: [userId], references: [id], onDelete: Cascade)
-  policyVersion  Int                    @default(1)
+  user               TenantUser             @relation("UserPolicyAssignments", fields: [userId], references: [id], onDelete: Cascade)
+  policyVersion      Int                    @default(1)
+  policyVersionLabel String?
   assignedById   String?
   assignedBy     TenantUser?            @relation("PolicyAssigner", fields: [assignedById], references: [id])
   assignedAt     DateTime               @default(now())
@@ -2516,8 +2526,9 @@ model PolicyAcceptance {
   tenantId         String
   tenant           Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   policyId         String
-  policy           Policy            @relation(fields: [policyId], references: [id], onDelete: Cascade)
-  policyVersion    Int
+  policy             Policy            @relation(fields: [policyId], references: [id], onDelete: Cascade)
+  policyVersion      Int
+  policyVersionLabel String?
   assignmentId     String            @unique
   assignment       PolicyAssignment?
   userId           String
