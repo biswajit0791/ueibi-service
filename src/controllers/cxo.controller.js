@@ -1,4 +1,5 @@
 import cxoService from '../services/cxo.service.js';
+import { syncCxoLeadershipRoom } from '../lib/socket.js';
 import {
   grantCapability,
   revokeCapability,
@@ -10,6 +11,7 @@ import {
   createCxoMessageSchema,
   listCxoQuerySchema,
   cxoIdParamSchema,
+  cxoAttachmentParamSchema,
   addCxoReplySchema,
   updateCxoMessageSchema,
   grantCapabilitySchema,
@@ -32,6 +34,43 @@ export class CxoController {
     try {
       const leaders = await cxoService.listLeaders(req.user.tenantId);
       res.status(200).json({ success: true, leaders });
+    } catch (err) { fail(res, err); }
+  }
+
+  async uploadAttachment(req, res) {
+    try {
+      if (!req.file) {
+        return res.status(400).json({ success: false, error: 'No attachment file uploaded' });
+      }
+      const id = `att-${Date.now()}-${Math.round(Math.random() * 1e6)}`;
+      return res.status(201).json({
+        success: true,
+        attachment: {
+          id,
+          fileName: req.file.filename,
+          originalName: req.file.originalname,
+          fileUrl: `/api/uploads/${req.file.filename}`,
+          mimeType: req.file.mimetype,
+          size: req.file.size,
+        },
+      });
+    } catch (err) { fail(res, err); }
+  }
+
+  async downloadAttachment(req, res) {
+    try {
+      const parsed = cxoAttachmentParamSchema.safeParse(req.params || {});
+      if (!parsed.success) return invalid(res, parsed.error);
+
+      const resolved = await cxoService.resolveAttachment({
+        tenantId: req.user.tenantId,
+        user: req.user,
+        messageId: parsed.data.id,
+        attachmentId: parsed.data.attachmentId,
+      });
+
+      res.setHeader('Content-Type', resolved.mimeType);
+      return res.download(resolved.filePath, resolved.originalName);
     } catch (err) { fail(res, err); }
   }
 
@@ -104,6 +143,20 @@ export class CxoController {
     } catch (err) { fail(res, err); }
   }
 
+  async deleteMessage(req, res) {
+    try {
+      const params = cxoIdParamSchema.safeParse(req.params || {});
+      if (!params.success) return invalid(res, params.error);
+
+      const data = await cxoService.deleteMessage({
+        tenantId: req.user.tenantId,
+        user: req.user,
+        id: params.data.id,
+      });
+      res.status(200).json({ success: true, ...data });
+    } catch (err) { fail(res, err); }
+  }
+
   async getStats(req, res) {
     try {
       const stats = await cxoService.getStats({ tenantId: req.user.tenantId, user: req.user });
@@ -124,9 +177,6 @@ export class CxoController {
       const parsed = grantCapabilitySchema.safeParse(req.body || {});
       if (!parsed.success) return invalid(res, parsed.error);
 
-      // Per-capability, NOT a blanket "can manage capabilities" check: HR may
-      // grant registry credentials but must never be able to grant LEADERSHIP,
-      // which decides who reads the CXO inbox.
       if (!canGrantCapability(req.user, parsed.data.capability)) {
         return fail(res, Object.assign(new Error(`Your role cannot grant ${parsed.data.capability}`), { status: 403 }));
       }
@@ -137,6 +187,9 @@ export class CxoController {
         actor: req.user,
         ...parsed.data,
       });
+      if (parsed.data.capability === 'LEADERSHIP') {
+        await syncCxoLeadershipRoom(req.user.tenantId, granted.userId, true);
+      }
       res.status(201).json({ success: true, data: { userId: granted.userId, capability: granted.capability, title: granted.title } });
     } catch (err) { fail(res, err); }
   }
@@ -151,6 +204,9 @@ export class CxoController {
       }
 
       const data = await revokeCapability({ tenantId: req.user.tenantId, actor: req.user, ...parsed.data });
+      if (parsed.data.capability === 'LEADERSHIP') {
+        await syncCxoLeadershipRoom(req.user.tenantId, parsed.data.userId, false);
+      }
       res.status(200).json({ success: true, data });
     } catch (err) { fail(res, err); }
   }

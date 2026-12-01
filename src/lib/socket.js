@@ -177,6 +177,70 @@ export function initSocket(server) {
       }
     });
 
+    // Helper: check fresh CXO leadership capability from DB (elevated role or LEADERSHIP grant)
+    const isAuthorizedCxoLeader = async () => {
+      if (['SUPER_ADMIN', 'ADMIN', 'HR', 'CMD'].includes(authRole)) return true;
+      const cap = await prisma.userCapability.findFirst({
+        where: { tenantId: authTenantId, userId: authUserId, capability: 'LEADERSHIP' },
+        select: { id: true },
+      });
+      return Boolean(cap);
+    };
+
+    // Automatically join authorized CXO leadership room within this tenant only
+    isAuthorizedCxoLeader()
+      .then((ok) => {
+        if (ok) {
+          socket.join(`tenant:${authTenantId}:cxo:leadership`);
+        }
+      })
+      .catch(() => {});
+
+    socket.on('join_cxo_leadership', async () => {
+      try {
+        if (await isAuthorizedCxoLeader()) {
+          socket.join(`tenant:${authTenantId}:cxo:leadership`);
+        } else {
+          socket.leave(`tenant:${authTenantId}:cxo:leadership`);
+          console.warn(`[Socket] Unauthorized join_cxo_leadership attempt by ${authUserId}`);
+        }
+      } catch (err) {
+        console.error('[Socket] join_cxo_leadership error:', err.message);
+      }
+    });
+
+    // Secure per-submission room subscription verified against DB ownership or leadership
+    socket.on('join_cxo_submission', async (submissionId) => {
+      if (!submissionId || typeof submissionId !== 'string') return;
+      try {
+        const msg = await prisma.cxoMessage.findFirst({
+          where: { id: submissionId, tenantId: authTenantId },
+          select: { id: true, raisedById: true, targetLeaderId: true, assignedToId: true },
+        });
+        if (!msg) return;
+
+        const isOwner = msg.raisedById === authUserId;
+        const leaderOk = isOwner ? false : await isAuthorizedCxoLeader();
+        const isAllowedLeader =
+          leaderOk &&
+          (!msg.targetLeaderId || msg.targetLeaderId === authUserId || msg.assignedToId === authUserId);
+
+        if (isOwner || isAllowedLeader) {
+          socket.join(`tenant:${authTenantId}:cxo:submission:${submissionId}`);
+        } else {
+          console.warn(`[Socket] Unauthorized join_cxo_submission attempt by ${authUserId} for ${submissionId}`);
+        }
+      } catch (err) {
+        console.error('[Socket] join_cxo_submission error:', err.message);
+      }
+    });
+
+    socket.on('leave_cxo_submission', (submissionId) => {
+      if (submissionId && typeof submissionId === 'string') {
+        socket.leave(`tenant:${authTenantId}:cxo:submission:${submissionId}`);
+      }
+    });
+
     registerChatHandlers(socket, { tenantId: authTenantId, userId: authUserId });
 
     socket.on('disconnect', () => {
@@ -200,6 +264,26 @@ export function emitToTenant(tenantId, event, payload) {
 export function emitToUser(tenantId, userId, event, payload) {
   if (io && tenantId && userId) {
     io.to(`tenant:${tenantId}:user:${userId}`).emit(event, payload);
+  }
+}
+
+export function emitToCxoSubmissionRoom(tenantId, submissionId, event, payload) {
+  if (io && tenantId && submissionId) {
+    io.to(`tenant:${tenantId}:cxo:submission:${submissionId}`).emit(event, payload);
+  }
+}
+
+export async function syncCxoLeadershipRoom(tenantId, userId, shouldJoin) {
+  if (!io || !tenantId || !userId) return;
+  try {
+    const sockets = await io.in(`tenant:${tenantId}:user:${userId}`).fetchSockets();
+    const room = `tenant:${tenantId}:cxo:leadership`;
+    for (const s of sockets) {
+      if (shouldJoin) s.join(room);
+      else s.leave(room);
+    }
+  } catch (err) {
+    console.warn('[Socket] syncCxoLeadershipRoom error:', err?.message || err);
   }
 }
 
