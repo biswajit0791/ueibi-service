@@ -234,6 +234,21 @@ export async function getPublicPricingPreview(req, res, next) {
     res.setHeader('Expires', '0');
     res.json(result);
   } catch (err) {
+    if (err?.code === 'P2002') {
+      const target = Array.isArray(err.meta?.target) ? err.meta.target.join(',') : String(err.meta?.target || '');
+      if (target.includes('domainName')) {
+        return res.status(409).json({ error: 'Already Exists — This organization domain is already registered.', field: 'domainName' });
+      }
+      if (target.includes('subdomain')) {
+        return res.status(409).json({ error: 'Already Exists — This workspace subdomain is already taken.', field: 'subdomain' });
+      }
+      if (target.includes('email')) {
+        return res.status(409).json({ error: 'A registration with this email already exists.', field: 'email' });
+      }
+    }
+    if (err?.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message, ...(err.field ? { field: err.field } : {}) });
+    }
     next(err);
   }
 }
@@ -261,6 +276,21 @@ export async function validateRegistrationCoupon(req, res, next) {
     res.setHeader('Expires', '0');
     res.json(result);
   } catch (err) {
+    if (err?.code === 'P2002') {
+      const target = Array.isArray(err.meta?.target) ? err.meta.target.join(',') : String(err.meta?.target || '');
+      if (target.includes('domainName')) {
+        return res.status(409).json({ error: 'Already Exists — This organization domain is already registered.', field: 'domainName' });
+      }
+      if (target.includes('subdomain')) {
+        return res.status(409).json({ error: 'Already Exists — This workspace subdomain is already taken.', field: 'subdomain' });
+      }
+      if (target.includes('email')) {
+        return res.status(409).json({ error: 'A registration with this email already exists.', field: 'email' });
+      }
+    }
+    if (err?.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message, ...(err.field ? { field: err.field } : {}) });
+    }
     next(err);
   }
 }
@@ -282,11 +312,12 @@ export async function validateCompanyDomain(req, res, next) {
 
     const { domainName, companyName, draftToken } = parsed.data;
 
-    // Validate domain syntax and reject public webmail providers
+    // Validate domain syntax, reserved TLDs, and public webmail providers
     const domainCheck = validateDomainSyntax(domainName);
     if (!domainCheck.valid) {
       return res.status(400).json({
         valid: false,
+        status: 'INVALID',
         field: 'domainName',
         error: domainCheck.message,
       });
@@ -300,6 +331,7 @@ export async function validateCompanyDomain(req, res, next) {
       if (!companyCheck.valid) {
         return res.status(400).json({
           valid: false,
+          status: 'INVALID',
           field: 'companyName',
           error: companyCheck.message,
         });
@@ -319,25 +351,29 @@ export async function validateCompanyDomain(req, res, next) {
           domainName: { equals: normalizedDomain, mode: 'insensitive' },
           ...(ownDraftRegId ? { id: { not: ownDraftRegId } } : {}),
         },
+        select: { id: true },
       }),
       prisma.tenant.findFirst({
         where: { domainName: { equals: normalizedDomain, mode: 'insensitive' } },
+        select: { id: true },
       }),
     ]);
 
     if (existingReg || existingTenant) {
       return res.status(409).json({
         valid: false,
+        status: 'ALREADY_EXISTS',
         field: 'domainName',
-        error: `The domain "${normalizedDomain}" is already registered in Karyam. Please sign in or contact support.`,
+        error: `Already Exists — Domain "${normalizedDomain}" is already registered.`,
       });
     }
 
-    // Check DNS MX / host records
+    // Check DNS MX / A / AAAA records
     const dnsResult = await checkDomainMxRecords(normalizedDomain);
     if (!dnsResult.valid) {
       return res.status(400).json({
         valid: false,
+        status: 'INVALID',
         field: 'domainName',
         error: dnsResult.message,
       });
@@ -345,17 +381,33 @@ export async function validateCompanyDomain(req, res, next) {
 
     return res.json({
       valid: true,
+      status: 'AVAILABLE',
       domainName: normalizedDomain,
       mxVerified: dnsResult.hasMx,
-      message: 'Company domain is valid, active, and available for registration.',
+      message: 'Available',
     });
   } catch (err) {
+    if (err?.code === 'P2002') {
+      const target = Array.isArray(err.meta?.target) ? err.meta.target.join(',') : String(err.meta?.target || '');
+      if (target.includes('domainName')) {
+        return res.status(409).json({ error: 'Already Exists — This organization domain is already registered.', field: 'domainName' });
+      }
+      if (target.includes('subdomain')) {
+        return res.status(409).json({ error: 'Already Exists — This workspace subdomain is already taken.', field: 'subdomain' });
+      }
+      if (target.includes('email')) {
+        return res.status(409).json({ error: 'A registration with this email already exists.', field: 'email' });
+      }
+    }
+    if (err?.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message, ...(err.field ? { field: err.field } : {}) });
+    }
     next(err);
   }
 }
 
 /**
- * Real-time AJAX validation for optional workspace subdomain.
+ * Real-time AJAX validation for workspace subdomain uniqueness across all tenants.
  */
 export async function validateSubdomain(req, res, next) {
   try {
@@ -363,6 +415,7 @@ export async function validateSubdomain(req, res, next) {
     if (!parsed.success) {
       return res.status(400).json({
         valid: false,
+        status: 'INVALID',
         error: 'Validation failed',
         details: parsed.error.issues,
       });
@@ -372,8 +425,9 @@ export async function validateSubdomain(req, res, next) {
     if (!subdomain || !String(subdomain).trim()) {
       return res.json({
         valid: true,
+        status: 'IDLE',
         subdomain: null,
-        message: 'Subdomain is optional.',
+        message: '',
       });
     }
 
@@ -381,6 +435,7 @@ export async function validateSubdomain(req, res, next) {
     if (!check.valid) {
       return res.status(400).json({
         valid: false,
+        status: 'INVALID',
         field: 'subdomain',
         error: check.message,
       });
@@ -395,7 +450,12 @@ export async function validateSubdomain(req, res, next) {
 
     const [existingTenant, existingReg] = await Promise.all([
       prisma.tenant.findFirst({
-        where: { subdomain: { equals: cleanSub, mode: 'insensitive' } },
+        where: {
+          OR: [
+            { subdomain: { equals: cleanSub, mode: 'insensitive' } },
+            { tenantCode: { equals: cleanSub, mode: 'insensitive' } },
+          ],
+        },
         select: { id: true },
       }),
       prisma.companyRegistration.findFirst({
@@ -410,18 +470,34 @@ export async function validateSubdomain(req, res, next) {
     if (existingTenant || existingReg) {
       return res.status(409).json({
         valid: false,
+        status: 'ALREADY_EXISTS',
         field: 'subdomain',
-        error: `Subdomain "${cleanSub}" is already taken. Please choose another.`,
+        error: `Already Exists — Subdomain "${cleanSub}" is already taken.`,
       });
     }
 
     return res.json({
       valid: true,
+      status: 'AVAILABLE',
       subdomain: cleanSub,
-      workspaceUrl: `${cleanSub}.karyam.app`,
-      message: `Subdomain "${cleanSub}" is available.`,
+      message: `Available — "${cleanSub}" is available.`,
     });
   } catch (err) {
+    if (err?.code === 'P2002') {
+      const target = Array.isArray(err.meta?.target) ? err.meta.target.join(',') : String(err.meta?.target || '');
+      if (target.includes('domainName')) {
+        return res.status(409).json({ error: 'Already Exists — This organization domain is already registered.', field: 'domainName' });
+      }
+      if (target.includes('subdomain')) {
+        return res.status(409).json({ error: 'Already Exists — This workspace subdomain is already taken.', field: 'subdomain' });
+      }
+      if (target.includes('email')) {
+        return res.status(409).json({ error: 'A registration with this email already exists.', field: 'email' });
+      }
+    }
+    if (err?.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message, ...(err.field ? { field: err.field } : {}) });
+    }
     next(err);
   }
 }
@@ -487,6 +563,21 @@ export async function validateOfficialEmail(req, res, next) {
       message: 'Valid company email address.',
     });
   } catch (err) {
+    if (err?.code === 'P2002') {
+      const target = Array.isArray(err.meta?.target) ? err.meta.target.join(',') : String(err.meta?.target || '');
+      if (target.includes('domainName')) {
+        return res.status(409).json({ error: 'Already Exists — This organization domain is already registered.', field: 'domainName' });
+      }
+      if (target.includes('subdomain')) {
+        return res.status(409).json({ error: 'Already Exists — This workspace subdomain is already taken.', field: 'subdomain' });
+      }
+      if (target.includes('email')) {
+        return res.status(409).json({ error: 'A registration with this email already exists.', field: 'email' });
+      }
+    }
+    if (err?.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message, ...(err.field ? { field: err.field } : {}) });
+    }
     next(err);
   }
 }
@@ -554,6 +645,21 @@ export async function getPublicRegistrationSettings(req, res, next) {
       durations,
     });
   } catch (err) {
+    if (err?.code === 'P2002') {
+      const target = Array.isArray(err.meta?.target) ? err.meta.target.join(',') : String(err.meta?.target || '');
+      if (target.includes('domainName')) {
+        return res.status(409).json({ error: 'Already Exists — This organization domain is already registered.', field: 'domainName' });
+      }
+      if (target.includes('subdomain')) {
+        return res.status(409).json({ error: 'Already Exists — This workspace subdomain is already taken.', field: 'subdomain' });
+      }
+      if (target.includes('email')) {
+        return res.status(409).json({ error: 'A registration with this email already exists.', field: 'email' });
+      }
+    }
+    if (err?.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message, ...(err.field ? { field: err.field } : {}) });
+    }
     next(err);
   }
 }
@@ -566,22 +672,42 @@ export async function requestOtp(req, res, next) {
     }
     const { email, domainName } = parsed.data;
 
-    const emailMatch = validateOfficialEmailMatch(email, domainName);
+    const domainSyntax = validateDomainSyntax(domainName);
+    if (!domainSyntax.valid) {
+      return res.status(400).json({ error: domainSyntax.message, field: 'domainName' });
+    }
+    const cleanDomain = domainSyntax.normalizedDomain;
+
+    const emailMatch = validateOfficialEmailMatch(email, cleanDomain);
     if (!emailMatch.valid) {
       return res.status(400).json({
         error: emailMatch.message,
       });
     }
 
-    const [existingReg, existingUser] = await Promise.all([
+    const [existingReg, existingUser, existingTenantDomain, existingRegDomain] = await Promise.all([
       prisma.companyRegistration.findFirst({
         where: { email: { equals: email, mode: 'insensitive' } },
       }),
       prisma.tenantUser.findFirst({
         where: { email: { equals: email, mode: 'insensitive' } },
       }),
+      prisma.tenant.findFirst({
+        where: { domainName: { equals: cleanDomain, mode: 'insensitive' } },
+        select: { id: true },
+      }),
+      prisma.companyRegistration.findFirst({
+        where: { domainName: { equals: cleanDomain, mode: 'insensitive' } },
+        select: { id: true },
+      }),
     ]);
 
+    if (existingTenantDomain || existingRegDomain) {
+      return res.status(409).json({
+        error: `Already Exists — Domain "${cleanDomain}" is already registered.`,
+        field: 'domainName',
+      });
+    }
     if (existingReg || existingUser) {
       return res.status(409).json({ error: 'An account with this email already exists' });
     }
@@ -686,6 +812,21 @@ export async function requestOtp(req, res, next) {
       ...(process.env.NODE_ENV !== 'production' || process.env.EXPOSE_OTP === 'true' || mailResult?.status === 'FAILED' ? { otp } : {}),
     });
   } catch (err) {
+    if (err?.code === 'P2002') {
+      const target = Array.isArray(err.meta?.target) ? err.meta.target.join(',') : String(err.meta?.target || '');
+      if (target.includes('domainName')) {
+        return res.status(409).json({ error: 'Already Exists — This organization domain is already registered.', field: 'domainName' });
+      }
+      if (target.includes('subdomain')) {
+        return res.status(409).json({ error: 'Already Exists — This workspace subdomain is already taken.', field: 'subdomain' });
+      }
+      if (target.includes('email')) {
+        return res.status(409).json({ error: 'A registration with this email already exists.', field: 'email' });
+      }
+    }
+    if (err?.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message, ...(err.field ? { field: err.field } : {}) });
+    }
     next(err);
   }
 }
@@ -776,6 +917,21 @@ export async function verifyOtp(req, res, next) {
       expiresInSeconds: 60 * 60,
     });
   } catch (err) {
+    if (err?.code === 'P2002') {
+      const target = Array.isArray(err.meta?.target) ? err.meta.target.join(',') : String(err.meta?.target || '');
+      if (target.includes('domainName')) {
+        return res.status(409).json({ error: 'Already Exists — This organization domain is already registered.', field: 'domainName' });
+      }
+      if (target.includes('subdomain')) {
+        return res.status(409).json({ error: 'Already Exists — This workspace subdomain is already taken.', field: 'subdomain' });
+      }
+      if (target.includes('email')) {
+        return res.status(409).json({ error: 'A registration with this email already exists.', field: 'email' });
+      }
+    }
+    if (err?.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message, ...(err.field ? { field: err.field } : {}) });
+    }
     next(err);
   }
 }
@@ -807,7 +963,12 @@ export async function saveRegistrationDraft(req, res, next) {
       return res.status(400).json({ error: 'Validation failed', details: parsed.error.issues });
     }
     const d = parsed.data;
-    const normalizedDomain = normalizeDomain(d.domainName);
+    const domainCheck = validateDomainSyntax(d.domainName);
+    if (!domainCheck.valid) {
+      return res.status(400).json({ error: domainCheck.message, field: 'domainName' });
+    }
+    const normalizedDomain = domainCheck.normalizedDomain;
+
     const subCheck = validateSubdomainSyntax(d.subdomain);
     if (!subCheck.valid) {
       return res.status(400).json({ error: subCheck.message, field: 'subdomain' });
@@ -820,9 +981,37 @@ export async function saveRegistrationDraft(req, res, next) {
     }
     const ownRegId = existingDraft?.registrationId || null;
 
+    const [domainTenant, domainReg] = await Promise.all([
+      prisma.tenant.findFirst({
+        where: { domainName: { equals: normalizedDomain, mode: 'insensitive' } },
+        select: { id: true },
+      }),
+      prisma.companyRegistration.findFirst({
+        where: {
+          domainName: { equals: normalizedDomain, mode: 'insensitive' },
+          ...(ownRegId ? { id: { not: ownRegId } } : {}),
+        },
+        select: { id: true },
+      }),
+    ]);
+    if (domainTenant || domainReg) {
+      return res.status(409).json({
+        error: `Already Exists — Domain "${normalizedDomain}" is already registered.`,
+        field: 'domainName',
+      });
+    }
+
     if (cleanSub) {
       const [subTenant, subReg] = await Promise.all([
-        prisma.tenant.findFirst({ where: { subdomain: { equals: cleanSub, mode: 'insensitive' } }, select: { id: true } }),
+        prisma.tenant.findFirst({
+          where: {
+            OR: [
+              { subdomain: { equals: cleanSub, mode: 'insensitive' } },
+              { tenantCode: { equals: cleanSub, mode: 'insensitive' } },
+            ],
+          },
+          select: { id: true },
+        }),
         prisma.companyRegistration.findFirst({
           where: {
             subdomain: { equals: cleanSub, mode: 'insensitive' },
@@ -832,7 +1021,10 @@ export async function saveRegistrationDraft(req, res, next) {
         }),
       ]);
       if (subTenant || subReg) {
-        return res.status(409).json({ error: `Subdomain "${cleanSub}" is already taken.`, field: 'subdomain' });
+        return res.status(409).json({
+          error: `Already Exists — Subdomain "${cleanSub}" is already taken.`,
+          field: 'subdomain',
+        });
       }
     }
 
@@ -929,6 +1121,21 @@ export async function saveRegistrationDraft(req, res, next) {
       expiresAt: saved.expiresAt,
     });
   } catch (err) {
+    if (err?.code === 'P2002') {
+      const target = Array.isArray(err.meta?.target) ? err.meta.target.join(',') : String(err.meta?.target || '');
+      if (target.includes('domainName')) {
+        return res.status(409).json({ error: 'Already Exists — This organization domain is already registered.', field: 'domainName' });
+      }
+      if (target.includes('subdomain')) {
+        return res.status(409).json({ error: 'Already Exists — This workspace subdomain is already taken.', field: 'subdomain' });
+      }
+      if (target.includes('email')) {
+        return res.status(409).json({ error: 'A registration with this email already exists.', field: 'email' });
+      }
+    }
+    if (err?.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message, ...(err.field ? { field: err.field } : {}) });
+    }
     next(err);
   }
 }
@@ -990,6 +1197,21 @@ export async function getRegistrationDraft(req, res, next) {
       linkedRegistrationStatus: linkedReg?.status || null,
     });
   } catch (err) {
+    if (err?.code === 'P2002') {
+      const target = Array.isArray(err.meta?.target) ? err.meta.target.join(',') : String(err.meta?.target || '');
+      if (target.includes('domainName')) {
+        return res.status(409).json({ error: 'Already Exists — This organization domain is already registered.', field: 'domainName' });
+      }
+      if (target.includes('subdomain')) {
+        return res.status(409).json({ error: 'Already Exists — This workspace subdomain is already taken.', field: 'subdomain' });
+      }
+      if (target.includes('email')) {
+        return res.status(409).json({ error: 'A registration with this email already exists.', field: 'email' });
+      }
+    }
+    if (err?.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message, ...(err.field ? { field: err.field } : {}) });
+    }
     next(err);
   }
 }
@@ -1001,7 +1223,17 @@ export async function createRegistration(req, res, next) {
       return res.status(400).json({ error: 'Validation failed', details: parsed.error.issues });
     }
     const data = parsed.data;
-    const normalizedDomain = normalizeDomain(data.domainName);
+    const domainCheck = validateDomainSyntax(data.domainName);
+    if (!domainCheck.valid) {
+      return res.status(400).json({ error: domainCheck.message, field: 'domainName' });
+    }
+    const normalizedDomain = domainCheck.normalizedDomain;
+
+    const dnsCheck = await checkDomainMxRecords(normalizedDomain);
+    if (!dnsCheck.valid) {
+      return res.status(400).json({ error: dnsCheck.message, field: 'domainName' });
+    }
+
     const subCheck = validateSubdomainSyntax(data.subdomain);
     if (!subCheck.valid) {
       return res.status(400).json({ error: subCheck.message, field: 'subdomain' });
@@ -1050,15 +1282,28 @@ export async function createRegistration(req, res, next) {
 
     const excludeRegId = isRetryOnSameEmail ? existingDraftReg.id : undefined;
 
-    const [existingEmail, existingDomain, existingSubTenant, existingSubReg] = await Promise.all([
+    const [existingEmail, existingDomainReg, existingDomainTenant, existingSubTenant, existingSubReg] = await Promise.all([
       prisma.companyRegistration.findFirst({
         where: { email: { equals: data.email, mode: 'insensitive' }, ...(excludeRegId ? { id: { not: excludeRegId } } : {}) },
       }),
       prisma.companyRegistration.findFirst({
         where: { domainName: { equals: normalizedDomain, mode: 'insensitive' }, ...(excludeRegId ? { id: { not: excludeRegId } } : {}) },
+        select: { id: true },
+      }),
+      prisma.tenant.findFirst({
+        where: { domainName: { equals: normalizedDomain, mode: 'insensitive' } },
+        select: { id: true },
       }),
       cleanSubdomain
-        ? prisma.tenant.findFirst({ where: { subdomain: { equals: cleanSubdomain, mode: 'insensitive' } }, select: { id: true } })
+        ? prisma.tenant.findFirst({
+            where: {
+              OR: [
+                { subdomain: { equals: cleanSubdomain, mode: 'insensitive' } },
+                { tenantCode: { equals: cleanSubdomain, mode: 'insensitive' } },
+              ],
+            },
+            select: { id: true },
+          })
         : Promise.resolve(null),
       cleanSubdomain
         ? prisma.companyRegistration.findFirst({
@@ -1068,13 +1313,13 @@ export async function createRegistration(req, res, next) {
         : Promise.resolve(null),
     ]);
     if (existingEmail) {
-      return res.status(409).json({ error: 'A registration with this email already exists' });
+      return res.status(409).json({ error: 'A registration with this email already exists', field: 'email' });
     }
-    if (existingDomain) {
-      return res.status(409).json({ error: 'A registration with this domain already exists' });
+    if (existingDomainReg || existingDomainTenant) {
+      return res.status(409).json({ error: `Already Exists — Domain "${normalizedDomain}" is already registered.`, field: 'domainName' });
     }
     if (existingSubTenant || existingSubReg) {
-      return res.status(409).json({ error: `Subdomain "${cleanSubdomain}" is already taken.` });
+      return res.status(409).json({ error: `Already Exists — Subdomain "${cleanSubdomain}" is already taken.`, field: 'subdomain' });
     }
 
     // Validate organization structure: must exist and be actively enabled
@@ -1206,6 +1451,48 @@ export async function createRegistration(req, res, next) {
       : null;
 
     const registration = await prisma.$transaction(async (tx) => {
+      // Atomic race-condition recheck inside transaction before committing
+      const [txDomainReg, txDomainTenant, txSubReg, txSubTenant] = await Promise.all([
+        tx.companyRegistration.findFirst({
+          where: { domainName: { equals: normalizedDomain, mode: 'insensitive' }, ...(excludeRegId ? { id: { not: excludeRegId } } : {}) },
+          select: { id: true },
+        }),
+        tx.tenant.findFirst({
+          where: { domainName: { equals: normalizedDomain, mode: 'insensitive' } },
+          select: { id: true },
+        }),
+        cleanSubdomain
+          ? tx.companyRegistration.findFirst({
+              where: { subdomain: { equals: cleanSubdomain, mode: 'insensitive' }, ...(excludeRegId ? { id: { not: excludeRegId } } : {}) },
+              select: { id: true },
+            })
+          : Promise.resolve(null),
+        cleanSubdomain
+          ? tx.tenant.findFirst({
+              where: {
+                OR: [
+                  { subdomain: { equals: cleanSubdomain, mode: 'insensitive' } },
+                  { tenantCode: { equals: cleanSubdomain, mode: 'insensitive' } },
+                ],
+              },
+              select: { id: true },
+            })
+          : Promise.resolve(null),
+      ]);
+
+      if (txDomainReg || txDomainTenant) {
+        const err = new Error(`Already Exists — Domain "${normalizedDomain}" is already registered.`);
+        err.statusCode = 409;
+        err.field = 'domainName';
+        throw err;
+      }
+      if (txSubReg || txSubTenant) {
+        const err = new Error(`Already Exists — Subdomain "${cleanSubdomain}" is already taken.`);
+        err.statusCode = 409;
+        err.field = 'subdomain';
+        throw err;
+      }
+
       const freshCoupon = await tx.coupon.findUnique({
         where: { id: coupon.id },
         include: {
@@ -1396,6 +1683,21 @@ export async function createRegistration(req, res, next) {
       paymentUrl: `/finance/registrations/${rawFinanceToken}`,
     });
   } catch (err) {
+    if (err?.code === 'P2002') {
+      const target = Array.isArray(err.meta?.target) ? err.meta.target.join(',') : String(err.meta?.target || '');
+      if (target.includes('domainName')) {
+        return res.status(409).json({ error: 'Already Exists — This organization domain is already registered.', field: 'domainName' });
+      }
+      if (target.includes('subdomain')) {
+        return res.status(409).json({ error: 'Already Exists — This workspace subdomain is already taken.', field: 'subdomain' });
+      }
+      if (target.includes('email')) {
+        return res.status(409).json({ error: 'A registration with this email already exists.', field: 'email' });
+      }
+    }
+    if (err?.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message, ...(err.field ? { field: err.field } : {}) });
+    }
     next(err);
   }
 }
@@ -1414,6 +1716,21 @@ export async function uploadRegistrationLogo(req, res, next) {
       fileName: req.file.filename,
     });
   } catch (err) {
+    if (err?.code === 'P2002') {
+      const target = Array.isArray(err.meta?.target) ? err.meta.target.join(',') : String(err.meta?.target || '');
+      if (target.includes('domainName')) {
+        return res.status(409).json({ error: 'Already Exists — This organization domain is already registered.', field: 'domainName' });
+      }
+      if (target.includes('subdomain')) {
+        return res.status(409).json({ error: 'Already Exists — This workspace subdomain is already taken.', field: 'subdomain' });
+      }
+      if (target.includes('email')) {
+        return res.status(409).json({ error: 'A registration with this email already exists.', field: 'email' });
+      }
+    }
+    if (err?.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message, ...(err.field ? { field: err.field } : {}) });
+    }
     next(err);
   }
 }
@@ -1432,6 +1749,21 @@ export async function uploadChequeProof(req, res, next) {
       fileName: req.file.filename,
     });
   } catch (err) {
+    if (err?.code === 'P2002') {
+      const target = Array.isArray(err.meta?.target) ? err.meta.target.join(',') : String(err.meta?.target || '');
+      if (target.includes('domainName')) {
+        return res.status(409).json({ error: 'Already Exists — This organization domain is already registered.', field: 'domainName' });
+      }
+      if (target.includes('subdomain')) {
+        return res.status(409).json({ error: 'Already Exists — This workspace subdomain is already taken.', field: 'subdomain' });
+      }
+      if (target.includes('email')) {
+        return res.status(409).json({ error: 'A registration with this email already exists.', field: 'email' });
+      }
+    }
+    if (err?.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message, ...(err.field ? { field: err.field } : {}) });
+    }
     next(err);
   }
 }
