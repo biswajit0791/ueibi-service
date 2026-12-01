@@ -68,6 +68,8 @@ export const env = {
   kafkaTopicGallery: process.env.KAFKA_TOPIC_GALLERY || "ueibi-gallery-events",
   kafkaGroupIdChat: process.env.KAFKA_GROUP_ID_CHAT || "ueibi-chat-consumer-group",
   kafkaTopicChat: process.env.KAFKA_TOPIC_CHAT || "ueibi-chat-events",
+  kafkaGroupIdCxo: process.env.KAFKA_GROUP_ID_CXO || "ueibi-cxo-consumer-group",
+  kafkaTopicCxo: process.env.KAFKA_TOPIC_CXO || "ueibi-cxo-events",
   kafkaSsl: process.env.KAFKA_SSL === "true",
   kafkaSaslMechanism: process.env.KAFKA_SASL_MECHANISM || "plain",
   kafkaSaslUsername: process.env.KAFKA_SASL_USERNAME || "",

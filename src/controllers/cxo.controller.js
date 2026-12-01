@@ -13,6 +13,7 @@ import {
   cxoIdParamSchema,
   cxoAttachmentParamSchema,
   addCxoReplySchema,
+  cxoReceiptSchema,
   updateCxoMessageSchema,
   grantCapabilitySchema,
   revokeCapabilitySchema,
@@ -121,8 +122,43 @@ export class CxoController {
         user: req.user,
         id: params.data.id,
         body: body.data.body,
+        clientId: body.data.clientId,
       });
       res.status(201).json({ success: true, data });
+    } catch (err) { fail(res, err); }
+  }
+
+  async markDelivered(req, res) {
+    try {
+      const params = cxoIdParamSchema.safeParse(req.params || {});
+      if (!params.success) return invalid(res, params.error);
+      const body = cxoReceiptSchema.partial({ submissionId: true }).safeParse(req.body || {});
+      if (!body.success) return invalid(res, body.error);
+
+      const data = await cxoService.markDelivered({
+        tenantId: req.user.tenantId,
+        user: req.user,
+        id: params.data.id,
+        replyIds: body.data.replyIds,
+      });
+      res.status(200).json({ success: true, data });
+    } catch (err) { fail(res, err); }
+  }
+
+  async markRead(req, res) {
+    try {
+      const params = cxoIdParamSchema.safeParse(req.params || {});
+      if (!params.success) return invalid(res, params.error);
+      const body = cxoReceiptSchema.partial({ submissionId: true }).safeParse(req.body || {});
+      if (!body.success) return invalid(res, body.error);
+
+      const data = await cxoService.markRead({
+        tenantId: req.user.tenantId,
+        user: req.user,
+        id: params.data.id,
+        replyIds: body.data.replyIds,
+      });
+      res.status(200).json({ success: true, data });
     } catch (err) { fail(res, err); }
   }
 
