@@ -156,6 +156,7 @@ export function buildTemplateHtml(rawSettings) {
   out.push('<p class="label">BILLED TO</p>');
   out.push('<p class="billto">{{billToName}}</p>');
   if (s.showCustomerGstin) out.push('{{#billToGstin}}<p class="muted">GSTIN {{billToGstin}}</p>{{/billToGstin}}');
+  out.push('{{#billToAddress}}<p class="muted addr">{{billToAddress}}</p>{{/billToAddress}}');
   out.push('<p class="muted">{{billToEmail}}</p>');
 
   // ── Line items (locked) ──

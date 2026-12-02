@@ -346,6 +346,8 @@ const options = {
             discountType: { type: 'string', enum: ['PERCENT', 'FLAT'], example: 'PERCENT' },
             discountValue: { type: 'string', example: '20.00' },
             bdmName: { type: 'string', nullable: true, example: 'John Sales' },
+            companyName: { type: 'string', nullable: true },
+            gstAddress: { type: 'string', nullable: true, description: 'Company GST / Billing Address prefilled at registration & GST invoices' },
             expiresAt: { type: 'string', format: 'date-time', nullable: true },
             usageLimit: { type: 'integer', nullable: true, example: 100 },
             timesUsed: { type: 'integer', example: 5 },
@@ -362,6 +364,8 @@ const options = {
             discountType: { type: 'string', enum: ['PERCENT', 'FLAT'], example: 'PERCENT' },
             discountValue: { type: 'number', example: 20 },
             bdmName: { type: 'string', example: 'John Sales' },
+            companyName: { type: 'string' },
+            gstAddress: { type: 'string', maxLength: 500, nullable: true },
             expiresAt: { type: 'string', format: 'date-time' },
             usageLimit: { type: 'integer', minimum: 1, example: 100 },
             active: { type: 'boolean', example: true },
@@ -374,6 +378,8 @@ const options = {
             discountType: { type: 'string', enum: ['PERCENT', 'FLAT'] },
             discountValue: { type: 'number' },
             bdmName: { type: 'string' },
+            companyName: { type: 'string', nullable: true },
+            gstAddress: { type: 'string', maxLength: 500, nullable: true },
             expiresAt: { type: 'string', format: 'date-time' },
             usageLimit: { type: 'integer', minimum: 1 },
             active: { type: 'boolean' },
@@ -6880,34 +6886,10 @@ const options = {
 };
 
 // Merge dynamic extensions (Departments, Gallery, Registry, Employee Stats, Exits, etc.)
-if (swaggerExtensions) {
-  if (swaggerExtensions.tags) {
-    options.definition.tags = [...(options.definition.tags || []), ...swaggerExtensions.tags];
-  }
-  if (swaggerExtensions.schemas) {
-    options.definition.components.schemas = {
-      ...(options.definition.components.schemas || {}),
-      ...swaggerExtensions.schemas,
-    };
-  }
-  if (swaggerExtensions.paths) {
-    // Deep-merge per path: if both files define the same path key, merge
-    // their method maps (GET/POST/PATCH/...) instead of one whole-object
-    // replacing the other — a plain spread here previously let a narrower
-    // extensions entry (e.g. GET-only) silently delete methods (PATCH/DELETE)
-    // already documented for that same path in the base spec.
-    const mergedPaths = { ...(options.definition.paths || {}) };
-    for (const [path, methods] of Object.entries(swaggerExtensions.paths)) {
-      mergedPaths[path] = { ...(mergedPaths[path] || {}), ...methods };
-    }
-    options.definition.paths = mergedPaths;
-  }
-  // OpenAPI cannot express a WebSocket API, so the Socket.IO contract rides
-  // along as a root-level vendor extension.
-  if (swaggerExtensions.socketEvents) {
-    options.definition['x-socket-events'] = swaggerExtensions.socketEvents;
-  }
-}
+// and modular endpoint suites (Auth 2FA, CXO, Policies, Exit, DocTemplates, MasterData, Platform).
+const { mergeSwaggerExtension, swaggerModules } = await import('./swaggerModules/index.js');
+mergeSwaggerExtension(options.definition, swaggerExtensions);
+mergeSwaggerExtension(options.definition, swaggerModules);
 
 export const swaggerSpec = swaggerJsdoc(options);
 export const swaggerUiServe = swaggerUi.serve;

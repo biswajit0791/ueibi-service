@@ -25,6 +25,15 @@ export const couponSchema = z.object({
   industryId: z.string().nullish(),
   city: z.string().max(100).nullish(),
   cityId: z.string().nullish(),
+  gstAddress: z.preprocess(
+    (val) => (typeof val === 'string' ? (val.trim() === '' ? null : val.trim()) : val),
+    z
+      .string()
+      .min(5, 'GST / Billing address must be at least 5 characters when provided')
+      .max(500, 'GST / Billing address cannot exceed 500 characters')
+      .nullable()
+      .optional()
+  ),
   totalLicenses: z.coerce.number().int().min(0).nullish(),
   perLicenseCost: z.coerce.number().min(0).nullish(),
   licenseAmount: z.coerce.number().min(0).nullish(),

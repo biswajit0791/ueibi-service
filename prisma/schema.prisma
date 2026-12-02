@@ -69,6 +69,7 @@ model Tenant {
   licenseLimit         Int                      @default(0)
   creditBalance        Decimal                  @default(0.00) @db.Decimal(10, 2)
   logoUrl              String?
+  gstAddress           String?                  @db.Text
   // True only for the single internal tenant that houses PLATFORM_OWNER users.
   // Never set on a customer company.
   isPlatform           Boolean                  @default(false)
@@ -706,6 +707,7 @@ model CompanyRegistration {
   // Level 2 — Finance
   gstEnabled        Boolean        @default(true)
   gstin             String?
+  gstAddress        String?        @db.Text
   licenseQuantity   Int?
   unitPrice         Decimal?       @db.Decimal(10, 2)
   couponId          String?
@@ -807,6 +809,7 @@ model RegistrationDraft {
   couponCode              String?
   gstEnabled              Boolean  @default(true)
   gstin                   String?
+  gstAddress              String?  @db.Text
   paymentMethod           String?
   registrationId          String?
   status                  String   @default("IN_PROGRESS")
@@ -875,6 +878,7 @@ model Coupon {
   city                String?
   cityId              String?
   cityRef             CityMaster?                 @relation(fields: [cityId], references: [id], onDelete: SetNull)
+  gstAddress          String?      @db.Text
   totalLicenses       Int?
   perLicenseCost      Decimal?     @db.Decimal(10, 2)
   licenseAmount       Decimal?     @db.Decimal(10, 2)
@@ -1118,9 +1122,10 @@ model Invoice {
 
   /// Bill-to details are snapshots: a company renaming itself must not rewrite
   /// an invoice already issued to the old name.
-  billToName  String
-  billToGstin String?
-  billToEmail String
+  billToName    String
+  billToGstin   String?
+  billToAddress String? @db.Text
+  billToEmail   String
 
   issuedAt DateTime?
   dueAt    DateTime?

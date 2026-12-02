@@ -74,7 +74,7 @@ const money = (inv) => {
 
 const INVOICE_LIST_SELECT = {
   id: true, invoiceNumber: true, state: true,
-  billToName: true, billToGstin: true, billToEmail: true,
+  billToName: true, billToGstin: true, billToAddress: true, billToEmail: true,
   issuedAt: true, dueAt: true, createdAt: true,
   currency: true, quantity: true, totalAmount: true,
   amountPaid: true, amountRefunded: true,
@@ -444,8 +444,8 @@ export async function createInvoice(req, res, next) {
     const tenant = await prisma.tenant.findUnique({
       where: { id: tenantId },
       select: {
-        id: true, companyName: true, isPlatform: true,
-        registration: { select: { gstin: true, email: true } },
+        id: true, companyName: true, isPlatform: true, gstAddress: true,
+        registration: { select: { gstin: true, gstAddress: true, email: true } },
         users: {
           where: { role: { in: ['SUPER_ADMIN', 'ADMIN'] }, isDeleted: false, status: 'ACTIVE' },
           select: { email: true },
@@ -504,6 +504,7 @@ export async function createInvoice(req, res, next) {
         state: 'DRAFT',
         billToName: tenant.companyName,
         billToGstin: tenant.registration?.gstin || null,
+        billToAddress: tenant.gstAddress || tenant.registration?.gstAddress || null,
         billToEmail,
         dueAt: dueAt || null,
         notes: notes || null,

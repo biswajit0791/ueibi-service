@@ -55,6 +55,7 @@ export const TOKEN_REFERENCE = [
   { group: 'Customer', tokens: [
     ['billToName', 'Company name'],
     ['billToGstin', 'Their GSTIN, blank if none'],
+    ['billToAddress', 'Customer GST / billing address, blank if none'],
     ['billToEmail', 'Billing email'],
   ] },
   { group: 'Amounts', tokens: [
@@ -143,6 +144,7 @@ export function buildInvoiceView(invoice) {
 
     billToName: invoice.billToName,
     billToGstin: invoice.billToGstin || '',
+    billToAddress: invoice.billToAddress || '',
     billToEmail: invoice.billToEmail,
 
     quantity: invoice.quantity,
@@ -242,6 +244,7 @@ export function sampleInvoiceView() {
     state: 'PAID',
     billToName: 'Sample Company Private Limited',
     billToGstin: '29ABCDE1234F1Z5',
+    billToAddress: 'Plot 42, Electronic City Phase 1, Bengaluru, Karnataka - 560100',
     billToEmail: 'accounts@sample.test',
     currency: 'INR',
     quantity: 10,

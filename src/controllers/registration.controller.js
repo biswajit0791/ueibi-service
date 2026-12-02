@@ -160,6 +160,7 @@ async function evaluateCouponAndPricing(payload) {
         appliedOverrides = {
           licenseQuantity: coupon.totalLicenses || null,
           subscriptionYears: coupon.subscriptionYears || null,
+          gstAddress: coupon.gstAddress || null,
         };
       }
     }
@@ -209,6 +210,7 @@ async function evaluateCouponAndPricing(payload) {
           totalLicenses: coupon.totalLicenses || null,
           subscriptionYears: coupon.subscriptionYears || null,
           promoMonths: coupon.promoMonths || 0,
+          gstAddress: coupon.gstAddress || null,
         }
       : null,
     error: couponError,
@@ -1098,6 +1100,7 @@ export async function saveRegistrationDraft(req, res, next) {
       couponCode: d.couponCode !== undefined ? (d.couponCode || null) : (existingDraft?.couponCode || null),
       gstEnabled: d.gstEnabled !== undefined ? Boolean(d.gstEnabled) : (existingDraft?.gstEnabled ?? true),
       gstin: d.gstEnabled === false ? null : (d.gstin || null),
+      gstAddress: d.gstAddress !== undefined ? (d.gstAddress ? String(d.gstAddress).trim() : null) : (existingDraft?.gstAddress || null),
       paymentMethod: d.paymentMethod || existingDraft?.paymentMethod || 'ONLINE',
       expiresAt,
     };
@@ -1192,6 +1195,7 @@ export async function getRegistrationDraft(req, res, next) {
       couponCode: draft.couponCode,
       gstEnabled: draft.gstEnabled,
       gstin: draft.gstin,
+      gstAddress: draft.gstAddress || null,
       paymentMethod: draft.paymentMethod,
       registrationId: draft.registrationId,
       linkedRegistrationStatus: linkedReg?.status || null,
@@ -1550,6 +1554,10 @@ export async function createRegistration(req, res, next) {
         licenseQuantity: pricing.totalLicenses,
         gstEnabled: Boolean(pricing.gstEnabled),
         gstin: pricing.gstEnabled ? (data.gstin || null) : null,
+        // Authoritative GST / billing address comes from the server-verified company coupon when present
+        gstAddress: freshCoupon.gstAddress
+          ? String(freshCoupon.gstAddress).trim()
+          : (data.gstAddress ? String(data.gstAddress).trim() : null),
         unitPrice: pricing.unitPrice,
         couponId: coupon?.id || null,
         discountAmount: pricing.discountAmount,

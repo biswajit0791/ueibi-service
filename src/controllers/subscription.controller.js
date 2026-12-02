@@ -167,6 +167,7 @@ async function raiseInvoiceFor(tx, {
       issuedAt: new Date(),
       billToName: tenant.companyName,
       billToGstin: tenant.registration?.gstin || null,
+      billToAddress: tenant.gstAddress || tenant.registration?.gstAddress || null,
       billToEmail,
       ...priced,
       creditRedeemed,
@@ -227,8 +228,8 @@ async function loadBillableTenant(res, tenantId) {
   const tenant = await prisma.tenant.findUnique({
     where: { id: tenantId },
     select: {
-      id: true, companyName: true, isPlatform: true, licenseLimit: true, planEndsAt: true, creditBalance: true,
-      registration: { select: { email: true, gstin: true } },
+      id: true, companyName: true, isPlatform: true, licenseLimit: true, planEndsAt: true, creditBalance: true, gstAddress: true,
+      registration: { select: { email: true, gstin: true, gstAddress: true } },
       users: {
         where: { role: { in: ['SUPER_ADMIN', 'ADMIN'] }, isDeleted: false, status: 'ACTIVE' },
         select: { email: true },

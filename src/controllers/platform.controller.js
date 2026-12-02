@@ -560,11 +560,11 @@ export async function getPlatformTenant(req, res, next) {
       where: { id },
       select: {
         id: true, companyName: true, tenantCode: true, domainName: true,
-        licenseLimit: true, createdAt: true, isPlatform: true,
+        licenseLimit: true, createdAt: true, isPlatform: true, gstAddress: true,
         status: true, planEndsAt: true, suspendedAt: true, suspendedReason: true,
         registration: {
           select: {
-            id: true, companyType: true, status: true, gstin: true,
+            id: true, companyType: true, status: true, gstin: true, gstAddress: true,
             licenseQuantity: true, unitPrice: true, subtotalAmount: true,
             discountAmount: true, gstRate: true, gstAmount: true, totalAmount: true,
             paymentMethod: true, paymentReference: true, transactionId: true,
@@ -662,6 +662,7 @@ export async function getPlatformTenant(req, res, next) {
         suspendedReason: tenant.suspendedReason,
         companyType: reg?.companyType || null,
         gstin: reg?.gstin || null,
+        gstAddress: tenant.gstAddress || reg?.gstAddress || null,
         onboardingStatus: reg?.status || 'ACTIVE',
         activatedAt: reg?.activatedAt || null,
         paymentStatus: billing.paymentStatus,
@@ -1358,7 +1359,7 @@ export async function getOnboarding(req, res, next) {
       select: {
         id: true, companyName: true, companyType: true, domainName: true,
         tenantCode: true, fullName: true, designation: true, email: true,
-        financeEmail: true, hrEmail: true, acceptedTermsAt: true, gstin: true,
+        financeEmail: true, hrEmail: true, acceptedTermsAt: true, gstin: true, gstAddress: true,
         licenseQuantity: true, unitPrice: true, subtotalAmount: true,
         discountAmount: true, gstRate: true, gstAmount: true, totalAmount: true,
         paymentMethod: true, paymentStatus: true, paymentVerifiedAt: true,
