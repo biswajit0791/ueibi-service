@@ -27,6 +27,7 @@ import {
 } from '../validations/billing.schema.js';
 import { tenantIdParamSchema } from '../validations/platform.schema.js';
 import { recordPlatformAction, PLATFORM_ACTIONS } from '../services/platformAudit.service.js';
+import { defaultTemplateVersion } from './invoiceTemplate.controller.js';
 import { isPlatformSales } from '../lib/roles.js';
 import {
   findEligiblePromotion,
@@ -184,12 +185,14 @@ async function raiseInvoiceFor(tx, {
     tenantMeta: tenantMetaMap[tenant.id] || null,
   });
 
+  const activeTpl = await defaultTemplateVersion(tx);
   const invoice = await tx.invoice.create({
     data: {
       invoiceNumber,
       tenantId: tenant.id,
       subscriptionId: subscription.id,
       registrationId: tenant.registration?.id || null,
+      templateVersionId: activeTpl?.id || null,
       state: 'ISSUED',
       issuedAt: new Date(),
       billToName: tenant.companyName,

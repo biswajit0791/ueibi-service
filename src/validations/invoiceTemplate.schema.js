@@ -50,7 +50,7 @@ export const templatePreviewSchema = z.object({
 const hexColour = z.string().regex(/^#[0-9a-fA-F]{3,8}$/, 'Use a hex colour like #154468');
 /// Same-origin uploads or https only — never javascript: or data:.
 const assetUrl = z.string()
-  .refine((v) => !v || v.startsWith('/uploads/') || /^https:\/\//i.test(v),
+  .refine((v) => !v || v.startsWith('/uploads/') || v.startsWith('/api/uploads/') || /^https:\/\//i.test(v),
     'Upload the file, or give an https address')
   .nullish();
 
@@ -87,6 +87,7 @@ export const templateSettingsSchema = z.object({
   footerBackground: hexColour.default('#ffffff'),
   primaryBrand: hexColour.default('#0f172a'),
   secondaryText: hexColour.default('#64748b'),
+  accentBackground: hexColour.default('#f5f3ff'),
   fontFamily: z.enum(['Helvetica', 'Georgia', 'Courier']).default('Helvetica'),
   baseFontSize: z.coerce.number().int().min(8).max(20).default(13),
   borderStyle: z.enum(['SOLID', 'DASHED', 'NONE']).default('SOLID'),
@@ -94,6 +95,10 @@ export const templateSettingsSchema = z.object({
   orientation: z.enum(['PORTRAIT', 'LANDSCAPE']).default('PORTRAIT'),
   pageMargin: z.coerce.number().int().min(5).max(40).default(16),
   showPageNumbers: z.boolean().default(true),
+  sacCode: z.string().trim().max(20).nullish(),
+  issuerCin: z.string().trim().max(40).nullish(),
+  reverseCharge: z.string().trim().max(30).nullish(),
+  gstDisplayMode: z.enum(['SPLIT', 'COMBINED']).default('SPLIT'),
   footerMessage: z.string().trim().max(600).nullish(),
   termsText: z.string().trim().max(4000).nullish(),
   signatureUrl: assetUrl,

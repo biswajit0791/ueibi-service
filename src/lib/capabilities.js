@@ -18,6 +18,7 @@ import { ELEVATED_ROLES, hasRole } from './roles.js';
 
 export const CAPABILITIES = {
   LEADERSHIP: 'LEADERSHIP',
+  FINANCE: 'FINANCE',
   // Registry / sub-login credentials — the checkboxes on the Invite Recruiter
   // modal. Capabilities rather than roles because "Recruiter" and "Viewer" are
   // not UserRole values, and a recruiter needs registry access without being
@@ -46,6 +47,7 @@ export const REGISTRY_CAPABILITIES = [
  */
 export const CAPABILITY_GRANT_ROLES = {
   [CAPABILITIES.LEADERSHIP]: ['SUPER_ADMIN', 'ADMIN'],
+  [CAPABILITIES.FINANCE]: ['SUPER_ADMIN', 'ADMIN', 'CMD'],
   [CAPABILITIES.REGISTRY_SEARCH]: ['SUPER_ADMIN', 'ADMIN', 'HR'],
   [CAPABILITIES.REGISTRY_WRITE]: ['SUPER_ADMIN', 'ADMIN', 'HR'],
   [CAPABILITIES.REGISTRY_ANALYTICS]: ['SUPER_ADMIN', 'ADMIN', 'HR'],
@@ -119,15 +121,29 @@ export function canManageCapabilities(user) {
   return hasRole(user?.role, CAPABILITY_ADMIN_ROLES);
 }
 
-/** Capability strings held by one user. */
+/** Capability strings held by one user (including derived dual HR+Finance capability). */
 export async function loadCapabilities(userId) {
   if (!userId) return [];
   try {
-    const rows = await prisma.userCapability.findMany({
-      where: { userId },
-      select: { capability: true },
-    });
-    return rows.map((r) => r.capability);
+    const [capRows, finPermRow] = await Promise.all([
+      prisma.userCapability.findMany({
+        where: { userId },
+        select: { capability: true },
+      }),
+      prisma.userPermission.findFirst({
+        where: {
+          userId,
+          permissionKey: 'financial.invoices.manage',
+          accessType: 'ALLOW',
+        },
+        select: { id: true },
+      }),
+    ]);
+    const list = capRows.map((r) => r.capability);
+    if (finPermRow && !list.includes(CAPABILITIES.FINANCE)) {
+      list.push(CAPABILITIES.FINANCE);
+    }
+    return list;
   } catch {
     // A failure here must not lock the user out of the whole app — they simply
     // get no extra grants beyond their role.

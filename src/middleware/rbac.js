@@ -68,14 +68,20 @@ export function requirePlatformStaff(req, res, next) {
   next();
 }
 
+function matchesAllowedRoleOrDualCapability(user, roles) {
+  const userRole = String(user?.role || '').toUpperCase();
+  if (roles.includes(userRole)) return true;
+  if (roles.includes('FINANCE') && hasCapability(user, 'FINANCE')) return true;
+  return false;
+}
+
 export function authorize(...allowedRoles) {
   const flattened = allowedRoles.flat(Infinity).map(r => String(r || '').toUpperCase());
   return (req, res, next) => {
     if (!req.user) {
       return res.status(401).json({ error: 'Authentication required' });
     }
-    const userRole = String(req.user.role || '').toUpperCase();
-    if (!flattened.includes(userRole)) {
+    if (!matchesAllowedRoleOrDualCapability(req.user, flattened)) {
       return res.status(403).json({ error: 'Access forbidden: insufficient permissions' });
     }
     next();
@@ -102,8 +108,7 @@ export function authorizeRoleOrCapability(allowedRoles, allowedCapabilities = []
     if (!req.user) {
       return res.status(401).json({ error: 'Authentication required' });
     }
-    const userRole = String(req.user.role || '').toUpperCase();
-    if (roles.includes(userRole)) return next();
+    if (matchesAllowedRoleOrDualCapability(req.user, roles)) return next();
     if (caps.some((c) => hasCapability(req.user, c))) return next();
 
     return res.status(403).json({

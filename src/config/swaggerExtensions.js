@@ -5307,5 +5307,48 @@ export const swaggerExtensions = {
         },
       },
     },
+    '/auth/verify-reset-token': {
+      get: {
+        tags: ['Auth'],
+        summary: 'Verify password-setup or reset token validity',
+        description: 'Inspects a single-use token without consuming it and returns activation metadata (email, role, companyName) or structured expiry/used status.',
+        operationId: 'verifyResetToken',
+        parameters: [
+          { name: 'token', in: 'query', required: true, schema: { type: 'string' } },
+        ],
+        responses: {
+          200: { description: 'Token is valid and ready for password setup or reset' },
+          400: { description: 'Token missing, invalid, expired, or already used' },
+          403: { description: 'Account exited or blocked' },
+        },
+      },
+    },
+    '/auth/resend-setup-link': {
+      post: {
+        tags: ['Auth'],
+        summary: 'Resend single-use Set Password link for an unactivated account',
+        description: 'Reissues a 24-hour single-use setup link for an INVITED account using either the prior token or official email (60s cooldown).',
+        operationId: 'resendSetupLink',
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  token: { type: 'string' },
+                  email: { type: 'string', format: 'email' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          200: { description: 'Fresh activation link sent' },
+          409: { description: 'Account already active' },
+          429: { description: 'Cooldown active before resending again' },
+        },
+      },
+    },
   },
 };
