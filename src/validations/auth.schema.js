@@ -28,4 +28,18 @@ export const resetPasswordSchema = z.object({
     .string({ error: "New password is required" })
     .min(8, "Password must be at least 8 characters long")
     .max(128, "Password must not exceed 128 characters"),
-});
+  confirmPassword: z
+    .string()
+    .optional(),
+}).refine(
+  (data) => data.confirmPassword === undefined || data.newPassword === data.confirmPassword,
+  { message: "Passwords do not match", path: ["confirmPassword"] }
+);
+
+export const resendSetupLinkSchema = z.object({
+  email: z.string().trim().toLowerCase().email("Please enter a valid email address").optional(),
+  token: z.string().trim().min(1).optional(),
+}).refine(
+  (data) => Boolean(data.email || data.token),
+  { message: "Either email or token is required" }
+);

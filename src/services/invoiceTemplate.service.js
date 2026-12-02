@@ -17,7 +17,7 @@
  */
 import Mustache from 'mustache';
 import { env } from '../config/env.js';
-import { num, invoiceBalances } from './billing.service.js';
+import { num, round2, invoiceBalances } from './billing.service.js';
 
 /**
  * Tokens a GST invoice cannot legally do without.
@@ -98,26 +98,28 @@ export const TOKEN_REFERENCE = [
   ] },
 ];
 
-const inr = (n) => `₹${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const inr = (n, symbol = '₹') => `${symbol}${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const date = (d) => (d
   ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
   : '');
+const formatMethodTitle = (m) => {
+  const s = String(m || '').trim().toUpperCase();
+  if (!s) return '';
+  if (s === 'UPI') return 'UPI';
+  if (s === 'NEFT' || s === 'RTGS' || s === 'IMPS') return s;
+  return s.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
+};
 
-/**
- * Builds the view a template renders against.
- *
- * Money arrives pre-formatted: a template must not be able to present ₹47,188.20
- * as 47188.2 by forgetting to format it, and Mustache cannot format anything
- * itself. Raw numeric values are offered alongside as `*Raw` for arithmetic-free
- * uses like sorting or data attributes.
- */
-export function buildInvoiceView(invoice) {
+export function buildInvoiceView(invoice, issuer = null, templateSettings = null) {
   const bal = invoiceBalances(invoice);
+  const symbol = issuer?.currencySymbol || (invoice.currency === 'USD' ? '$' : '₹');
+  const formatCurrency = (val) => inr(val, symbol);
   const payments = (invoice.payments || []).map((p) => ({
     date: date(p.receivedAt),
     method: String(p.method || '').replace(/_/g, ' ').toLowerCase(),
+    methodTitle: formatMethodTitle(p.method),
     reference: p.reference || '',
-    amount: inr(num(p.amount)),
+    amount: formatCurrency(num(p.amount)),
     amountRaw: num(p.amount),
     // Carried forward from the pre-billing flow and never reconciled.
     unverified: p.method === 'LEGACY',
@@ -126,66 +128,145 @@ export function buildInvoiceView(invoice) {
     date: date(r.refundedAt),
     reason: r.reason || '',
     method: String(r.method || '').replace(/_/g, ' ').toLowerCase(),
-    amount: inr(num(r.amount)),
+    amount: formatCurrency(num(r.amount)),
     amountRaw: num(r.amount),
   }));
 
   const sub = invoice.subscription;
+  const paidMonths = invoice.paidDurationMonths || sub?.paidDurationMonths || 12;
+  const freeMonths = invoice.freeDurationMonths ?? sub?.freeDurationMonths ?? 0;
+  const totalMonths = invoice.totalDurationMonths || sub?.totalDurationMonths || (paidMonths + freeMonths);
+
+  const gstRateFraction = num(invoice.gstRate);
+  const gstRatePercentNum = round2(gstRateFraction * 100);
+  const gstAmountNum = num(invoice.gstAmount);
+  const cgstRatePercentNum = round2(gstRatePercentNum / 2);
+  const sgstRatePercentNum = round2(gstRatePercentNum - cgstRatePercentNum);
+  const cgstAmountNum = round2(gstAmountNum / 2);
+  const sgstAmountNum = round2(gstAmountNum - cgstAmountNum);
+  const creditNum = num(invoice.creditRedeemed);
+  const hasDiscount = num(invoice.discountAmount) > 0;
+  const periodStartStr = date(invoice.periodStartsAt || sub?.startsAt || invoice.issuedAt);
+  const periodEndStr = date(invoice.periodEndsAt || sub?.endsAt);
+  const billingPeriodText = periodStartStr && periodEndStr
+    ? `${periodStartStr} – ${periodEndStr}`
+    : (periodStartStr ? `${periodStartStr} onwards` : `${totalMonths} Months`);
+
+  const cityVal = invoice.city && invoice.city !== '—' ? invoice.city : '';
+  const bdmVal = invoice.bdmName && invoice.bdmName !== '—' ? invoice.bdmName : '';
+  const addressVal = invoice.billToAddress || cityVal || '';
+
+  const isAddon = /add[-\s]?on|additional/i.test(`${sub?.packageName || ''} ${invoice.notes || ''}`);
+  const isRenewal = Boolean(sub?.renewedFromId) || /renewal/i.test(`${invoice.notes || ''}`);
+  const subscriptionType = isAddon
+    ? 'Add-on License Purchase'
+    : isRenewal
+      ? 'Subscription Renewal'
+      : 'Workspace Subscription';
+
+  const latestPayment = payments[0] || null;
+  const regMethod = invoice.tenant?.registration?.paymentMethod;
+  const paymentMethodDisplay = latestPayment
+    ? `${latestPayment.methodTitle}${latestPayment.reference ? ` · ${latestPayment.reference}` : ''}`
+    : regMethod
+      ? formatMethodTitle(regMethod)
+      : (bal.outstanding > 0.005 ? 'Pending Payment' : 'Settled');
+
+  const resolvedIssuerName = issuer?.issuerName || env.invoiceIssuerName || 'Karyam';
+  const resolvedIssuerGstin = issuer?.issuerGstin || env.invoiceIssuerGstin || '';
+  const resolvedIssuerAddress = issuer?.issuerAddress || env.invoiceIssuerAddress || '';
+  const resolvedIssuerCin = templateSettings?.issuerCin || env.invoiceIssuerCin || '';
+  const resolvedSignatureUrl = issuer?.signatureUrl || '';
+  const resolvedSealUrl = issuer?.sealUrl || '';
+  const sacCode = (templateSettings?.sacCode || '998314').trim();
+  const reverseCharge = (templateSettings?.reverseCharge || 'No').trim();
+  const taxName = issuer?.taxName || 'GST';
+  const primeRefVal = invoice.registration?.paymentReference
+    || invoice.tenant?.registration?.paymentReference
+    || sub?.renewedFrom?.invoiceNumber
+    || '';
 
   return {
-    issuerName: env.invoiceIssuerName || 'UEIBI',
-    issuerGstin: env.invoiceIssuerGstin || '',
-    issuerAddress: env.invoiceIssuerAddress || '',
+    issuerName: resolvedIssuerName,
+    issuerGstin: resolvedIssuerGstin,
+    issuerAddress: resolvedIssuerAddress,
+    issuerCin: resolvedIssuerCin,
+    issuerSignatureUrl: resolvedSignatureUrl,
+    issuerSealUrl: resolvedSealUrl,
+    hasIssuerGstin: Boolean(resolvedIssuerGstin),
+    hasIssuerAddress: Boolean(resolvedIssuerAddress),
+    hasIssuerCin: Boolean(resolvedIssuerCin),
+    hasSignature: Boolean(resolvedSignatureUrl),
+    hasSeal: Boolean(resolvedSealUrl),
+    taxName,
+    sacCode,
+    reverseCharge,
 
     invoiceNumber: invoice.invoiceNumber || 'DRAFT',
     issuedAt: date(invoice.issuedAt),
     dueAt: date(invoice.dueAt),
     state: invoice.state,
     notes: invoice.notes || '',
-    currency: invoice.currency || 'INR',
+    currency: invoice.currency || issuer?.currencyCode || 'INR',
+    primeInvoiceRef: primeRefVal,
+    hasPrimeRef: Boolean(primeRefVal),
 
     billToName: invoice.billToName,
     billToGstin: invoice.billToGstin || '',
-    billToAddress: invoice.billToAddress || '',
+    billToAddress: addressVal,
     billToEmail: invoice.billToEmail,
-    city: invoice.city || '',
-    bdmName: invoice.bdmName || '',
+    city: cityVal,
+    bdmName: bdmVal,
+    hasCity: Boolean(cityVal),
+    hasBdm: Boolean(bdmVal),
+    hasAddress: Boolean(addressVal),
 
     quantity: invoice.quantity,
-    unitPrice: inr(num(invoice.unitPrice)),
-    subtotal: inr(num(invoice.subtotalAmount)),
-    discountAmount: inr(num(invoice.discountAmount)),
+    unitPrice: formatCurrency(num(invoice.unitPrice)),
+    subtotal: formatCurrency(num(invoice.subtotalAmount)),
+    discountAmount: formatCurrency(num(invoice.discountAmount)),
     couponCode: invoice.couponCode || '',
-    gstRatePercent: (num(invoice.gstRate) * 100).toFixed(0),
-    gstAmount: inr(num(invoice.gstAmount)),
-    total: inr(bal.total),
-    amountPaid: inr(bal.paid),
-    amountRefunded: inr(bal.refunded),
-    outstanding: inr(bal.outstanding),
+    hasCoupon: Boolean(invoice.couponCode),
+    creditRedeemed: formatCurrency(creditNum),
+    hasCreditRedeemed: creditNum > 0,
+    gstRatePercent: String(gstRatePercentNum),
+    gstAmount: formatCurrency(gstAmountNum),
+    hasGst: gstRatePercentNum > 0 || gstAmountNum > 0,
+    cgstRatePercent: String(cgstRatePercentNum),
+    sgstRatePercent: String(sgstRatePercentNum),
+    cgstAmount: formatCurrency(cgstAmountNum),
+    sgstAmount: formatCurrency(sgstAmountNum),
+    total: formatCurrency(bal.total),
+    amountPaid: formatCurrency(bal.paid),
+    amountRefunded: formatCurrency(bal.refunded),
+    outstanding: formatCurrency(bal.outstanding),
 
     totalRaw: bal.total,
     outstandingRaw: bal.outstanding,
 
-    packageName: sub?.packageName || 'Software licences',
-    termStart: date(sub?.startsAt),
-    termEnd: date(sub?.endsAt),
+    packageName: sub?.packageName || `${invoice.quantity || 10} Employee Licenses`,
+    subscriptionType,
+    paymentMethodDisplay,
+    billingPeriodText,
+    termStart: periodStartStr,
+    termEnd: periodEndStr,
     isPerpetual: Boolean(sub && !sub.endsAt),
 
-    paidDurationMonths: invoice.paidDurationMonths || sub?.paidDurationMonths || 12,
-    freeDurationMonths: invoice.freeDurationMonths ?? sub?.freeDurationMonths ?? 0,
-    totalDurationMonths: invoice.totalDurationMonths || sub?.totalDurationMonths || 12,
-    paidDurationText: `${invoice.paidDurationMonths || sub?.paidDurationMonths || 12} Months`,
-    freeDurationText: (invoice.freeDurationMonths ?? sub?.freeDurationMonths ?? 0) > 0 ? `${invoice.freeDurationMonths ?? sub?.freeDurationMonths} Months` : '0 Months',
-    totalDurationText: `${invoice.totalDurationMonths || sub?.totalDurationMonths || 12} Months`,
-    hasFreeMonths: (invoice.freeDurationMonths ?? sub?.freeDurationMonths ?? 0) > 0,
-    subscriptionStartsAt: date(invoice.periodStartsAt || sub?.startsAt),
-    subscriptionEndsAt: date(invoice.periodEndsAt || sub?.endsAt),
+    paidDurationMonths: paidMonths,
+    freeDurationMonths: freeMonths,
+    totalDurationMonths: totalMonths,
+    paidDurationText: `${paidMonths} Months`,
+    freeDurationText: freeMonths > 0 ? `${freeMonths} Months` : '0 Months',
+    totalDurationText: `${totalMonths} Months`,
+    hasFreeMonths: freeMonths > 0,
+    subscriptionStartsAt: periodStartStr,
+    subscriptionEndsAt: periodEndStr,
 
     payments,
     refunds,
     hasPayments: payments.length > 0,
     hasRefunds: refunds.length > 0,
-    hasDiscount: num(invoice.discountAmount) > 0,
+    hasDiscount,
     isPaid: bal.outstanding <= 0.005 && bal.paid > 0,
     hasOutstanding: bal.outstanding > 0.005,
     isVoid: invoice.state === 'VOID',
@@ -206,11 +287,13 @@ export function buildInvoiceView(invoice) {
  */
 export function missingRequiredTokens(bodyHtml) {
   const html = String(bodyHtml || '');
+  const hasToken = (t) => new RegExp(`\\{\\{\\{?\\s*&?\\s*${t}\\s*\\}?\\}\\}`).test(html);
   return REQUIRED_TOKENS
     .filter(([token]) => {
-      // Matches {{token}}, {{ token }} and the unescaped {{{token}}}.
-      const re = new RegExp(`\\{\\{\\{?\\s*&?\\s*${token}\\s*\\}?\\}\\}`);
-      return !re.test(html);
+      if (token === 'gstAmount') {
+        return !hasToken('gstAmount') && !(hasToken('cgstAmount') && hasToken('sgstAmount'));
+      }
+      return !hasToken(token);
     })
     .map(([token, what, why]) => ({ token, what, why }));
 }
@@ -221,8 +304,8 @@ export function missingRequiredTokens(bodyHtml) {
  * Mustache escapes by default, so a company named `<script>` is printed as
  * text rather than executed. The caller sanitises the result as well.
  */
-export function renderInvoiceTemplate(bodyHtml, invoice) {
-  return renderWithView(bodyHtml, buildInvoiceView(invoice));
+export function renderInvoiceTemplate(bodyHtml, invoice, issuer = null, templateSettings = null) {
+  return renderWithView(bodyHtml, buildInvoiceView(invoice, issuer, templateSettings));
 }
 
 /**
@@ -240,32 +323,44 @@ export function renderWithView(bodyHtml, view) {
 }
 
 /** Sample data for previewing a template with no invoice selected. */
-export function sampleInvoiceView() {
+export function sampleInvoiceView(issuer = null, templateSettings = null) {
   return buildInvoiceView({
-    invoiceNumber: 'UEIBI/2026-27/0001',
+    invoiceNumber: 'KRY-2026-001',
     issuedAt: new Date(),
     dueAt: new Date(Date.now() + 14 * 86400000),
     state: 'PAID',
-    billToName: 'Sample Company Private Limited',
+    billToName: 'Sample Enterprise Pvt Ltd',
     billToGstin: '29ABCDE1234F1Z5',
     billToAddress: 'Plot 42, Electronic City Phase 1, Bengaluru, Karnataka - 560100',
     billToEmail: 'accounts@sample.test',
-    currency: 'INR',
+    city: 'Bengaluru',
+    bdmName: 'Pratik Parida',
+    currency: issuer?.currencyCode || 'INR',
     quantity: 10,
-    unitPrice: 3999,
-    subtotalAmount: 39990,
-    discountAmount: 0,
-    gstRate: env.gstRate ?? 0.18,
-    gstAmount: 7198.2,
-    totalAmount: 47188.2,
-    amountPaid: 47188.2,
+    unitPrice: 4999,
+    subtotalAmount: 49990,
+    discountAmount: 4999,
+    couponCode: 'OFFER-DEMO10',
+    gstRate: 0.18,
+    gstAmount: 8098.38,
+    totalAmount: 53089.38,
+    amountPaid: 53089.38,
     amountRefunded: 0,
-    notes: '',
-    subscription: { packageName: '10 licences', startsAt: new Date(), endsAt: null },
+    paidDurationMonths: 12,
+    freeDurationMonths: 2,
+    totalDurationMonths: 14,
+    notes: 'Enterprise workspace subscription with 2 promotional bonus months.',
+    subscription: {
+      packageName: '10 Licenses (14 Months incl. 2 Mo Free)',
+      startsAt: new Date(),
+      endsAt: new Date(Date.now() + 365 * 86400000),
+    },
     payments: [{
-      receivedAt: new Date(), method: 'BANK_TRANSFER',
-      reference: 'UTR123456789', amount: 47188.2,
+      receivedAt: new Date(),
+      method: 'ONLINE',
+      reference: 'pay_DemoTxn001',
+      amount: 53089.38,
     }],
     refunds: [],
-  });
+  }, issuer, templateSettings);
 }

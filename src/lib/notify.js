@@ -23,10 +23,15 @@ export async function notifyStakeholders({
     ? env.ueibiNotifyEmail
     : (env.mailUsername || 'administrator@ueibi.com');
 
+  const includeDepartmentStakeholders = event !== 'HR_ACTIVATED';
   const rawRecipients = [
     { email: registration.email, role: 'CMD_DIRECTOR' },
-    { email: (!registration.financeNotRequired ? registration.financeEmail : null), role: 'FINANCE' },
-    { email: (!registration.hrNotRequired ? registration.hrEmail : null), role: 'HR' },
+    ...(includeDepartmentStakeholders
+      ? [
+          { email: (!registration.financeNotRequired ? registration.financeEmail : null), role: 'FINANCE' },
+          { email: (!registration.hrNotRequired ? registration.hrEmail : null), role: 'HR' },
+        ]
+      : []),
     { email: ueibiEmail, role: 'UEIBI' },
   ];
 

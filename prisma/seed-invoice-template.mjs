@@ -11,9 +11,15 @@
  */
 import { prisma } from '../src/lib/prisma.js';
 import { missingRequiredTokens } from '../src/services/invoiceTemplate.service.js';
+import {
+  buildTemplateHtml,
+  buildTemplateCss,
+  MODERN_BRANDED_DEFAULTS,
+} from '../src/services/invoiceLayout.service.js';
 
 const PUBLISH = process.argv.includes('--publish');
 const SLUG = 'default-invoice';
+const MODERN_SLUG = 'modern-branded';
 
 const BODY = `
 <table class="inv-head">
@@ -152,37 +158,80 @@ async function main() {
   if (existing) {
     const v = existing.versions[0];
     console.log(`\n  SKIP  ${SLUG} already exists`
-      + (v ? ` (v${v.version}${v.publishedAt ? ', live' : ', draft'})` : '') + '\n');
+      + (v ? ` (v${v.version}${v.publishedAt ? ', live' : ', draft'})` : ''));
+  } else {
+    await prisma.$transaction(async (tx) => {
+      await tx.invoiceTemplate.create({
+        data: {
+          slug: SLUG,
+          title: 'Default Invoice',
+          description: 'The standard tax invoice sent to customers.',
+          isDefault: PUBLISH,
+        },
+      });
+      await tx.invoiceTemplateVersion.create({
+        data: {
+          templateSlug: SLUG,
+          version: 1,
+          title: 'Default Invoice',
+          bodyHtml: BODY.trim(),
+          css: CSS.trim(),
+          changeNote: 'The built-in layout, now editable.',
+          authorId: owner.id,
+          publishedAt: PUBLISH ? new Date() : null,
+        },
+      });
+    });
+    console.log(`\n  ${PUBLISH ? 'LIVE ' : 'DRAFT'} ${SLUG} — created by ${owner.name}`);
+  }
+
+  // Seed Modern Branded template alongside Classic without altering existing default-invoice.
+  const modernBody = buildTemplateHtml(MODERN_BRANDED_DEFAULTS);
+  const modernCss = buildTemplateCss(MODERN_BRANDED_DEFAULTS);
+  const modernMissing = missingRequiredTokens(modernBody);
+  if (modernMissing.length > 0) {
+    console.error(`\nThe modern-branded template is missing required tokens: ${modernMissing.map((m) => m.token).join(', ')}\n`);
+    process.exitCode = 1;
+    return;
+  }
+
+  const existingModern = await prisma.invoiceTemplate.findUnique({
+    where: { slug: MODERN_SLUG },
+    include: { versions: { orderBy: { version: 'desc' }, take: 1 } },
+  });
+  if (existingModern) {
+    const mv = existingModern.versions[0];
+    console.log(`  SKIP  ${MODERN_SLUG} already exists`
+      + (mv ? ` (v${mv.version}${mv.publishedAt ? ', live' : ', draft'})` : '') + '\n');
     return;
   }
 
   await prisma.$transaction(async (tx) => {
     await tx.invoiceTemplate.create({
       data: {
-        slug: SLUG,
-        title: 'Default Invoice',
-        description: 'The standard tax invoice sent to customers.',
-        isDefault: PUBLISH,
+        slug: MODERN_SLUG,
+        title: 'Modern Branded',
+        description: 'Purple-branded corporate tax invoice with gradient tables, split CGST/SGST breakdown, and highlighted summary.',
+        isDefault: false,
       },
     });
     await tx.invoiceTemplateVersion.create({
       data: {
-        templateSlug: SLUG,
+        templateSlug: MODERN_SLUG,
         version: 1,
-        title: 'Default Invoice',
-        bodyHtml: BODY.trim(),
-        css: CSS.trim(),
-        changeNote: 'The built-in layout, now editable.',
+        title: 'Modern Branded v1',
+        settings: MODERN_BRANDED_DEFAULTS,
+        bodyHtml: modernBody,
+        css: modernCss,
+        changeNote: 'Initial Modern Branded corporate tax invoice layout.',
         authorId: owner.id,
         publishedAt: PUBLISH ? new Date() : null,
       },
     });
   });
 
-  console.log(`\n  ${PUBLISH ? 'LIVE ' : 'DRAFT'} ${SLUG} — created by ${owner.name}`);
-  console.log(PUBLISH
-    ? '  It is the default and renders every new invoice.\n'
-    : '  Created as a draft. Publish it in the console to start using it.\n');
+  console.log(`  ${PUBLISH ? 'LIVE ' : 'DRAFT'} ${MODERN_SLUG} — created by ${owner.name}`);
+  console.log('  Both Classic and Modern Branded templates are ready in Invoice Templates.\n');
 }
 
 main()

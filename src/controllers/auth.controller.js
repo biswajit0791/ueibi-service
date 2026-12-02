@@ -1,5 +1,10 @@
 import { ACCOUNT_EXITED } from '../lib/accountAccess.js';
-import { issuePasswordResetLink } from '../services/passwordReset.service.js';
+import {
+  issuePasswordResetLink,
+  inspectPasswordResetToken,
+  getRecentTokenCooldownSeconds,
+} from '../services/passwordReset.service.js';
+import { validatePasswordStrength } from '../lib/passwordPolicy.js';
 import bcrypt from 'bcryptjs';
 import { prisma } from '../lib/prisma.js';
 import { signToken } from '../lib/jwt.js';
@@ -8,8 +13,13 @@ import { getEffectiveUserPermissions } from '../services/permission.service.js';
 import { env } from '../config/env.js';
 import { hashToken } from '../lib/tokens.js';
 import { sendMail } from '../lib/mailer.js';
-import { renderPasswordResetEmail } from '../lib/emailTemplates.js';
-import { loginSchema, forgotPasswordSchema, resetPasswordSchema } from '../validations/auth.schema.js';
+import { renderPasswordResetEmail, renderDepartmentSetupEmail } from '../lib/emailTemplates.js';
+import {
+  loginSchema,
+  forgotPasswordSchema,
+  resetPasswordSchema,
+  resendSetupLinkSchema,
+} from '../validations/auth.schema.js';
 import { tenantAccessDenial } from '../lib/tenantAccess.js';
 import {
   is2FAEnforcedForUser,
@@ -428,22 +438,43 @@ export async function forgotPassword(req, res, next) {
 }
 
 /**
- * Validates one-time reset token, updates user password, marks token as used,
- * and invalidates any concurrent/alternate reset tokens within an atomic transaction.
+ * Verifies a password-setup / reset token without consuming it so the UI can
+ * render activation details or a clear expiry / already-used prompt before submission.
+ * GET /api/auth/verify-reset-token?token=...
+ */
+export async function verifyResetToken(req, res, next) {
+  try {
+    const result = await inspectPasswordResetToken(req.query?.token);
+    if (!result.valid) {
+      return res.status(result.statusCode || 400).json(result);
+    }
+    return res.json(result);
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * Validates one-time reset/setup token, updates user password, activates INVITED
+ * accounts, marks token as used, and invalidates alternate tokens transactionally.
  */
 export async function resetPassword(req, res, next) {
   try {
     const { token: rawToken, newPassword } = resetPasswordSchema.parse(req.body);
+    const strength = validatePasswordStrength(newPassword);
+    if (!strength.ok) {
+      return res.status(400).json({ error: strength.message, code: 'WEAK_PASSWORD' });
+    }
+
     const tokenHash = hashToken(rawToken);
     const now = new Date();
-
-    const genericError = 'This password reset link is invalid or has expired.';
+    const genericError = 'This setup or password reset link is invalid or has expired.';
 
     const resetResult = await prisma.$transaction(async (tx) => {
       // Find token record with row lock to prevent race conditions
       const rows = await tx.$queryRawUnsafe(
         `SELECT prt."id", prt."userId", prt."expiresAt", prt."usedAt",
-                u."id" AS "userExists", u."status", u."isDeleted"
+                u."id" AS "userExists", u."email", u."role", u."status", u."isDeleted", u."isBlocked"
          FROM "password_reset_tokens" prt
          JOIN "tenant_users" u ON prt."userId" = u."id"
          WHERE prt."tokenHash" = $1
@@ -454,19 +485,27 @@ export async function resetPassword(req, res, next) {
 
       const tokenRecord = rows?.[0];
       if (!tokenRecord) {
-        return { ok: false, error: genericError };
+        return { ok: false, reason: 'INVALID', error: genericError };
       }
 
       if (tokenRecord.usedAt !== null) {
-        return { ok: false, error: genericError };
+        return { ok: false, reason: 'USED', error: 'This setup link has already been used.', canLogin: tokenRecord.status === 'ACTIVE' };
       }
 
       if (new Date(tokenRecord.expiresAt) <= now) {
-        return { ok: false, error: genericError };
+        return {
+          ok: false,
+          reason: 'EXPIRED',
+          canResend: tokenRecord.status === 'INVITED',
+          error: 'This setup link has expired. Please request a new setup link.',
+        };
       }
 
       if (tokenRecord.isDeleted || tokenRecord.status === 'EXITED') {
         return { ok: false, error: ACCOUNT_EXITED.message, code: ACCOUNT_EXITED.code, status: 403 };
+      }
+      if (tokenRecord.isBlocked) {
+        return { ok: false, error: 'Your account has been blocked by the platform administrator.', code: 'USER_BLOCKED', status: 403 };
       }
 
       // Atomic conditional update to mark token as used
@@ -478,22 +517,25 @@ export async function resetPassword(req, res, next) {
       );
 
       if (updateResult === 0) {
-        return { ok: false, error: genericError };
+        return { ok: false, reason: 'USED', error: 'This setup link has already been used.' };
       }
 
-      // Hash new password with existing bcrypt implementation (10 rounds)
       const newHash = await bcrypt.hash(newPassword, 10);
+      const wasInvited = tokenRecord.status === 'INVITED';
 
-      // Update user password, set passwordChangedAt, and clear mustChangePassword
+      // Set password and activate account ONLY after successful password setup
       await tx.$executeRawUnsafe(
         `UPDATE "tenant_users"
-         SET "passwordHash" = $1, "mustChangePassword" = false, "passwordChangedAt" = CURRENT_TIMESTAMP, "updatedAt" = CURRENT_TIMESTAMP
+         SET "passwordHash" = $1,
+             "status" = 'ACTIVE'::"UserStatus",
+             "mustChangePassword" = false,
+             "passwordChangedAt" = CURRENT_TIMESTAMP,
+             "updatedAt" = CURRENT_TIMESTAMP
          WHERE "id" = $2`,
         newHash,
         tokenRecord.userId
       );
 
-      // Terminate any active sessions for this user on password reset
       await tx.userSession.updateMany({
         where: { userId: tokenRecord.userId, status: 'ACTIVE' },
         data: {
@@ -504,7 +546,6 @@ export async function resetPassword(req, res, next) {
         },
       });
 
-      // Invalidate any other active reset tokens for this user
       await tx.$executeRawUnsafe(
         `UPDATE "password_reset_tokens"
          SET "usedAt" = CURRENT_TIMESTAMP
@@ -513,18 +554,140 @@ export async function resetPassword(req, res, next) {
         tokenRecord.id
       );
 
-      return { ok: true };
+      return { ok: true, wasInvited, email: tokenRecord.email, role: tokenRecord.role };
     });
 
     if (!resetResult.ok) {
-      return res.status(resetResult.status || 400).json({ error: resetResult.error, ...(resetResult.code ? { code: resetResult.code } : {}) });
+      return res.status(resetResult.status || 400).json({
+        error: resetResult.error,
+        ...(resetResult.reason ? { reason: resetResult.reason } : {}),
+        ...(resetResult.canResend !== undefined ? { canResend: resetResult.canResend } : {}),
+        ...(resetResult.canLogin !== undefined ? { canLogin: resetResult.canLogin } : {}),
+        ...(resetResult.code ? { code: resetResult.code } : {}),
+      });
     }
 
-    // Clear session cookie if any
     res.clearCookie('ueibi_session', { path: '/' });
 
     return res.status(200).json({
-      message: 'Password reset successfully.',
+      activated: true,
+      mode: resetResult.wasInvited ? 'ACTIVATE' : 'RESET',
+      email: resetResult.email,
+      role: resetResult.role,
+      message: resetResult.wasInvited
+        ? 'Your account has been activated and your password is set. You can now sign in.'
+        : 'Password reset successfully.',
+    });
+  } catch (err) {
+    if (err?.name === 'ZodError') {
+      return res.status(400).json({
+        error: err.issues?.[0]?.message || 'Validation failed',
+        details: err.issues || [],
+      });
+    }
+    next(err);
+  }
+}
+
+/**
+ * Resends a fresh single-use Set Password link for an unactivated (INVITED) account
+ * using either an expired/old token or the registered email address.
+ * POST /api/auth/resend-setup-link
+ */
+export async function resendSetupLink(req, res, next) {
+  try {
+    const parsed = resendSetupLinkSchema.parse(req.body || {});
+    const genericMsg = 'If an unactivated account matches that request, a fresh activation link has been sent.';
+
+    let user = null;
+    if (parsed.token) {
+      const tokenHash = hashToken(parsed.token);
+      const rows = await prisma.$queryRawUnsafe(
+        `SELECT u."id" FROM "password_reset_tokens" prt
+         JOIN "tenant_users" u ON prt."userId" = u."id"
+         WHERE prt."tokenHash" = $1
+         LIMIT 1`,
+        tokenHash
+      );
+      if (rows?.[0]?.id) {
+        user = await prisma.tenantUser.findUnique({
+          where: { id: rows[0].id },
+          include: { tenant: { select: { id: true, companyName: true, licenseLimit: true, registrationId: true } } },
+        });
+      }
+    } else if (parsed.email) {
+      user = await prisma.tenantUser.findFirst({
+        where: { email: { equals: parsed.email, mode: 'insensitive' } },
+        include: { tenant: { select: { id: true, companyName: true, licenseLimit: true, registrationId: true } } },
+      });
+    }
+
+    if (!user) {
+      return res.status(200).json({ message: genericMsg });
+    }
+    if (user.isDeleted || user.status === 'EXITED') {
+      return res.status(403).json({ error: ACCOUNT_EXITED.message, code: ACCOUNT_EXITED.code });
+    }
+    if (user.isBlocked) {
+      return res.status(403).json({ error: 'This account has been blocked by the administrator.', code: 'USER_BLOCKED' });
+    }
+    if (user.status !== 'INVITED' && !user.mustChangePassword) {
+      if (parsed.token) {
+        return res.status(409).json({
+          error: 'This account is already active. Please sign in with your password.',
+          code: 'ALREADY_ACTIVE',
+        });
+      }
+      return res.status(200).json({ message: genericMsg });
+    }
+
+    const waitSeconds = await getRecentTokenCooldownSeconds(user.id, 60);
+    if (waitSeconds > 0) {
+      return res.status(429).json({
+        error: `Please wait ${waitSeconds}s before requesting another setup link.`,
+        retryAfterSeconds: waitSeconds,
+      });
+    }
+
+    const caps = await loadCapabilities(user.id);
+    const isDualRole = user.role === 'HR' && caps.includes('FINANCE');
+    const isFinance = user.role === 'FINANCE' || isDualRole;
+    const roleLabel = isDualRole
+      ? 'HR & Finance Head'
+      : user.role === 'FINANCE'
+        ? 'Finance Head'
+        : user.role === 'HR'
+          ? 'HR Head'
+          : (user.designation || user.role);
+
+    const { resetUrl } = await issuePasswordResetLink(user.id, {
+      expiresMinutes: 1440,
+      path: '/set-password',
+    });
+
+    const { html, text } = renderDepartmentSetupEmail({
+      setupUrl: resetUrl,
+      expiresHours: 24,
+      name: user.name,
+      email: user.email,
+      companyName: user.tenant?.companyName || 'Karyam',
+      roleLabel,
+      isFinance,
+      isDualRole,
+      licenseCount: user.tenant?.licenseLimit || null,
+    });
+
+    await sendMail({
+      to: user.email,
+      subject: `New Account Activation Link — ${user.tenant?.companyName || 'Karyam'}`,
+      html,
+      text,
+      event: 'ACTIVATION_RESEND',
+      registrationId: user.tenant?.registrationId || null,
+    });
+
+    return res.status(200).json({
+      message: 'A fresh account setup link has been sent to your registered email address.',
     });
   } catch (err) {
     if (err?.name === 'ZodError') {

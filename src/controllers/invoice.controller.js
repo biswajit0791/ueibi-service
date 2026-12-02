@@ -39,64 +39,15 @@ import {
 } from '../validations/billing.schema.js';
 import { recordPlatformAction, PLATFORM_ACTIONS } from '../services/platformAudit.service.js';
 import { renderInvoiceTemplate } from '../services/invoiceTemplate.service.js';
+import { getInvoiceSettings } from '../services/invoiceSettings.service.js';
 import { defaultTemplateVersion } from './invoiceTemplate.controller.js';
-import { sanitizeLegalHtml } from '../lib/sanitizeHtml.js';
+import { sanitizeInvoiceHtml } from '../lib/sanitizeHtml.js';
 import {
   resolveBillingMetadata,
   getTenantExtraMetadataMap,
   getRegistrationExtraMetadataMap,
+  hydrateInvoiceMetadata,
 } from '../lib/companyBillingMetadata.js';
-
-/** Resolves missing city / bdmName / billToAddress from linked coupon, registration, subscription, or tenant. */
-async function hydrateInvoiceMetadata(invoices) {
-  const list = Array.isArray(invoices) ? invoices : [invoices];
-  if (list.length === 0) return list;
-
-  const couponIds = [...new Set(list.map((inv) => inv.couponId).filter(Boolean))];
-  const tenantIds = [...new Set(list.map((inv) => inv.tenantId).filter(Boolean))];
-  const regIds = [...new Set([
-    ...list.map((inv) => inv.registrationId),
-    ...list.map((inv) => inv.tenant?.registration?.id),
-  ].filter(Boolean))];
-
-  const [coupons, tenantMetaMap, regMetaMap] = await Promise.all([
-    couponIds.length > 0
-      ? prisma.coupon.findMany({
-          where: { id: { in: couponIds } },
-          select: {
-            id: true, code: true, city: true, bdmName: true, gstAddress: true,
-            salesRep: { select: { id: true, name: true } },
-            cityRef: { select: { id: true, name: true } },
-          },
-        })
-      : [],
-    getTenantExtraMetadataMap(tenantIds),
-    getRegistrationExtraMetadataMap(regIds),
-  ]);
-
-  const couponById = Object.fromEntries(coupons.map((c) => [c.id, c]));
-
-  return list.map((inv) => {
-    const redemptionCoupon = inv.redemptions?.[0]?.coupon || null;
-    const directCoupon = (inv.couponId ? couponById[inv.couponId] : null) || redemptionCoupon;
-    const reg = inv.tenant?.registration || null;
-    const resolved = resolveBillingMetadata({
-      coupon: directCoupon,
-      registration: reg,
-      registrationMeta: reg?.id ? regMetaMap[reg.id] : (inv.registrationId ? regMetaMap[inv.registrationId] : null),
-      subscription: inv.subscription || null,
-      tenant: inv.tenant || null,
-      tenantMeta: inv.tenantId ? tenantMetaMap[inv.tenantId] : null,
-    });
-
-    return {
-      ...inv,
-      city: inv.city || resolved.city || null,
-      bdmName: inv.bdmName || resolved.bdmName || null,
-      billToAddress: inv.billToAddress || resolved.gstAddress || null,
-    };
-  });
-}
 
 /** Decimal columns are Prisma Decimals; the API speaks plain numbers. */
 const money = (inv) => {
@@ -498,21 +449,30 @@ export async function getInvoice(req, res, next) {
     // Which template renders this invoice: the one it was rendered with if it
     // has one, so a reprint reproduces the customer's copy, otherwise today's
     // default. Null when no template is published at all.
-    const templateVersion = invoice.templateVersionId
-      ? await prisma.invoiceTemplateVersion.findUnique({ where: { id: invoice.templateVersionId } })
-      : await defaultTemplateVersion();
+    const [templateVersion, issuerSettings] = await Promise.all([
+      invoice.templateVersionId
+        ? prisma.invoiceTemplateVersion.findUnique({ where: { id: invoice.templateVersionId } })
+        : defaultTemplateVersion(),
+      getInvoiceSettings().catch(() => null),
+    ]);
 
     let rendered = null;
     if (templateVersion) {
-      const out = renderInvoiceTemplate(templateVersion.bodyHtml, hydratedInvoice);
+      const out = renderInvoiceTemplate(
+        templateVersion.bodyHtml,
+        hydratedInvoice,
+        issuerSettings,
+        templateVersion.settings || null,
+      );
       rendered = {
         // Sanitised again after rendering: the template was cleaned on write,
         // but the values substituted into it come from company-entered data.
-        html: out.html ? sanitizeLegalHtml(out.html) : null,
+        html: out.html ? sanitizeInvoiceHtml(out.html) : null,
         css: templateVersion.css || null,
         error: out.error,
         templateSlug: templateVersion.templateSlug,
         templateVersion: templateVersion.version,
+        layoutStyle: templateVersion.settings?.layoutStyle || 'CLASSIC',
       };
       // Record which version rendered it the first time, so future reprints
       // reproduce this one rather than whatever is current then.
@@ -530,9 +490,11 @@ export async function getInvoice(req, res, next) {
       payments: invoice.payments.map(withOperator),
       refunds: invoice.refunds.map(withOperator),
       issuer: {
-        name: env.invoiceIssuerName || 'UEIBI',
-        gstin: env.invoiceIssuerGstin || null,
-        address: env.invoiceIssuerAddress || null,
+        name: issuerSettings?.issuerName || env.invoiceIssuerName || 'UEIBI',
+        gstin: issuerSettings?.issuerGstin || env.invoiceIssuerGstin || null,
+        address: issuerSettings?.issuerAddress || env.invoiceIssuerAddress || null,
+        signatureUrl: issuerSettings?.signatureUrl || null,
+        sealUrl: issuerSettings?.sealUrl || null,
       },
       rendered,
     });
@@ -710,9 +672,15 @@ export async function issueInvoice(req, res, next) {
     }
 
     const issued = await withInvoiceNumber((invoiceNumber) => prisma.$transaction(async (tx) => {
+      const activeTpl = await defaultTemplateVersion(tx);
       const inv = await tx.invoice.update({
         where: { id: existing.id },
-        data: { invoiceNumber, state: 'ISSUED', issuedAt: new Date() },
+        data: {
+          invoiceNumber,
+          state: 'ISSUED',
+          issuedAt: new Date(),
+          ...(activeTpl?.id ? { templateVersionId: activeTpl.id } : {}),
+        },
         select: INVOICE_LIST_SELECT,
       });
 

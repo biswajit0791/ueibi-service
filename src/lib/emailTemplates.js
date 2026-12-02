@@ -675,3 +675,98 @@ export function renderPaymentActivationEmail({
   return { html, text };
 }
 
+/**
+ * Department Head Account Activation & Set Password Email (HR, Finance, or Dual HR & Finance).
+ */
+export function renderDepartmentSetupEmail({
+  setupUrl,
+  expiresHours = 24,
+  name,
+  email,
+  companyName,
+  roleLabel = 'Department Head',
+  isFinance = false,
+  isDualRole = false,
+  licenseCount = null,
+  paymentAmountText = null,
+}) {
+  const safeName = escHtml(name || roleLabel);
+  const safeCompany = escHtml(companyName || 'your organization');
+  const safeEmail = escHtml(email);
+  const safeRole = escHtml(roleLabel);
+
+  const badgeText = isDualRole
+    ? 'HR & Finance Account Activation'
+    : isFinance
+      ? 'Finance Account Activation'
+      : 'HR Account Activation';
+
+  const summaryRows = [
+    `<tr><td style="color: #64748b; padding: 5px 0; width: 42%;">Organization</td><td style="color: #0f172a; font-weight: 700; text-align: right; padding: 5px 0;">${safeCompany}</td></tr>`,
+    `<tr><td style="color: #64748b; padding: 5px 0;">Assigned Role(s)</td><td style="color: #6417ff; font-weight: 700; text-align: right; padding: 5px 0;">${safeRole}</td></tr>`,
+    `<tr><td style="color: #64748b; padding: 5px 0;">Login Email</td><td style="color: #0f172a; font-weight: 600; font-family: monospace; text-align: right; padding: 5px 0;">${safeEmail}</td></tr>`,
+  ];
+  if (licenseCount) {
+    summaryRows.push(`<tr><td style="color: #64748b; padding: 5px 0;">Workspace Licenses</td><td style="color: #0f172a; font-weight: 600; text-align: right; padding: 5px 0;">${Number(licenseCount)} Seats</td></tr>`);
+  }
+  if (isFinance && paymentAmountText) {
+    summaryRows.push(`<tr><td style="color: #64748b; padding: 5px 0;">Verified Payment</td><td style="color: #15803d; font-weight: 700; text-align: right; padding: 5px 0;">${escHtml(paymentAmountText)}</td></tr>`);
+  }
+
+  const contentHtml = `
+    <div style="margin-bottom: 22px;">
+      <span style="display: inline-block; background-color: #f3e8ff; color: #6b21a8; font-size: 12px; font-weight: 700; padding: 5px 12px; border-radius: 999px;">
+        ${badgeText}
+      </span>
+      <h1 style="margin: 14px 0 8px 0; font-size: 22px; font-weight: 800; color: #0f172a;">
+        Set Your Password &amp; Activate Your Account
+      </h1>
+      <p style="margin: 0; font-size: 14px; color: #475569; line-height: 1.6;">
+        Hello ${safeName},<br/><br/>
+        <strong>${safeCompany}</strong> has completed registration and workspace payment on Karyam. Your <strong>${safeRole}</strong> account has been provisioned and is awaiting activation.
+      </p>
+    </div>
+
+    <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 18px 20px; margin-bottom: 24px;">
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="font-size: 13.5px;">
+        ${summaryRows.join('')}
+      </table>
+    </div>
+
+    <div style="text-align: center; margin: 28px 0;">
+      <a href="${setupUrl}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background: linear-gradient(135deg, #6417ff 0%, #4f46e5 100%); color: #ffffff; font-size: 15px; font-weight: 700; text-decoration: none; padding: 14px 32px; border-radius: 10px; box-shadow: 0 6px 16px rgba(100, 23, 255, 0.25);">
+        Set Password &amp; Activate Account &rarr;
+      </a>
+    </div>
+
+    <div style="background-color: #fffbeb; border-left: 4px solid #f59e0b; padding: 12px 16px; border-radius: 6px; margin-bottom: 20px;">
+      <p style="margin: 0; font-size: 13px; color: #92400e; line-height: 1.5;">
+        &#9201;&#65039; This secure setup link expires in <strong>${expiresHours} hours</strong> and is single-use. Your account becomes active only after you create your password.
+      </p>
+    </div>
+
+    <div style="border-top: 1px solid #e2e8f0; padding-top: 16px; margin-top: 20px;">
+      <p style="margin: 0; font-size: 12px; color: #64748b; word-break: break-all;">
+        If the button above does not work, copy and paste this URL into your browser:<br/>
+        <a href="${setupUrl}" target="_blank" rel="noopener noreferrer" style="color: #6417ff; text-decoration: underline;">${setupUrl}</a>
+      </p>
+    </div>
+  `;
+
+  const html = renderEmailWrapper({
+    title: `Activate Your ${safeRole} Account — ${safeCompany}`,
+    preheader: `Set your password to activate your ${roleLabel} account for ${companyName}.`,
+    contentHtml,
+  });
+
+  const text =
+    `Hello ${name || roleLabel},\n\n` +
+    `${companyName} has completed registration and payment on Karyam. Your ${roleLabel} account is ready for activation.\n\n` +
+    `Login Email: ${email}\n` +
+    `Assigned Role(s): ${roleLabel}\n\n` +
+    `Set your password and activate your account (valid for ${expiresHours} hours, single-use):\n${setupUrl}\n\n` +
+    `Once your password is set, sign in at ${env.frontendOrigin}/login\n`;
+
+  return { html, text };
+}
+

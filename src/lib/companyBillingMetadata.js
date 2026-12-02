@@ -123,3 +123,57 @@ export async function getRegistrationExtraMetadataMap(registrationIds = []) {
   `;
   return Object.fromEntries(rows.map((r) => [r.id, r]));
 }
+
+/**
+ * Resolves missing city / bdmName / billToAddress on one or more invoice rows
+ * from linked coupon, registration, subscription, or tenant snapshots.
+ */
+export async function hydrateInvoiceMetadata(invoices) {
+  const list = Array.isArray(invoices) ? invoices : [invoices];
+  if (list.length === 0) return list;
+
+  const couponIds = [...new Set(list.map((inv) => inv.couponId).filter(Boolean))];
+  const tenantIds = [...new Set(list.map((inv) => inv.tenantId).filter(Boolean))];
+  const regIds = [...new Set([
+    ...list.map((inv) => inv.registrationId),
+    ...list.map((inv) => inv.tenant?.registration?.id),
+  ].filter(Boolean))];
+
+  const [coupons, tenantMetaMap, regMetaMap] = await Promise.all([
+    couponIds.length > 0
+      ? prisma.coupon.findMany({
+          where: { id: { in: couponIds } },
+          select: {
+            id: true, code: true, city: true, bdmName: true, gstAddress: true,
+            salesRep: { select: { id: true, name: true } },
+            cityRef: { select: { id: true, name: true } },
+          },
+        })
+      : [],
+    getTenantExtraMetadataMap(tenantIds),
+    getRegistrationExtraMetadataMap(regIds),
+  ]);
+
+  const couponById = Object.fromEntries(coupons.map((c) => [c.id, c]));
+
+  return list.map((inv) => {
+    const redemptionCoupon = inv.redemptions?.[0]?.coupon || null;
+    const directCoupon = (inv.couponId ? couponById[inv.couponId] : null) || redemptionCoupon;
+    const reg = inv.tenant?.registration || null;
+    const resolved = resolveBillingMetadata({
+      coupon: directCoupon,
+      registration: reg,
+      registrationMeta: reg?.id ? regMetaMap[reg.id] : (inv.registrationId ? regMetaMap[inv.registrationId] : null),
+      subscription: inv.subscription || null,
+      tenant: inv.tenant || null,
+      tenantMeta: inv.tenantId ? tenantMetaMap[inv.tenantId] : null,
+    });
+
+    return {
+      ...inv,
+      city: inv.city || resolved.city || null,
+      bdmName: inv.bdmName || resolved.bdmName || null,
+      billToAddress: inv.billToAddress || resolved.gstAddress || null,
+    };
+  });
+}

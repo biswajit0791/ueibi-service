@@ -11,7 +11,9 @@
  * names the field and says why.
  */
 import { prisma } from '../lib/prisma.js';
-import { sanitizeLegalHtml } from '../lib/sanitizeHtml.js';
+import { sanitizeInvoiceHtml } from '../lib/sanitizeHtml.js';
+import { getInvoiceSettings } from '../services/invoiceSettings.service.js';
+import { hydrateInvoiceMetadata } from '../lib/companyBillingMetadata.js';
 import {
   missingRequiredTokens,
   renderInvoiceTemplate,
@@ -95,7 +97,7 @@ function sanitizeTemplate(html) {
   const masked = String(html || '')
     .replace(/\{\{/g, OPEN)
     .replace(/\}\}/g, CLOSE);
-  return sanitizeLegalHtml(masked)
+  return sanitizeInvoiceHtml(masked)
     .replace(new RegExp(OPEN, 'g'), '{{')
     .replace(new RegExp(CLOSE, 'g'), '}}');
 }
@@ -589,30 +591,68 @@ export async function previewTemplate(req, res, next) {
     // will be when saved, so what is previewed is what gets stored.
     const built = req.body?.settings ? fromSettings(req.body.settings) : null;
     const bodyHtml = built ? built.bodyHtml : parsed.data.bodyHtml;
+    const effectiveSettings = built?.settings || parsed.data.settings || null;
 
-    let invoice = null;
+    const issuerSettings = await getInvoiceSettings().catch(() => null);
+
+    let hydratedInvoice = null;
     if (invoiceId) {
-      invoice = await prisma.invoice.findUnique({
+      const invoice = await prisma.invoice.findUnique({
         where: { id: invoiceId },
         include: {
+          tenant: {
+            select: {
+              id: true, companyName: true, tenantCode: true, domainName: true, gstAddress: true,
+              registration: {
+                select: {
+                  id: true, gstAddress: true, gstin: true, paymentMethod: true, paymentVerifiedAt: true,
+                  coupon: {
+                    select: {
+                      id: true, code: true, city: true, bdmName: true, gstAddress: true,
+                      salesRep: { select: { id: true, name: true } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          subscription: {
+            select: {
+              id: true, packageName: true, seatCount: true, startsAt: true, endsAt: true, state: true,
+              paidDurationMonths: true, freeDurationMonths: true, totalDurationMonths: true,
+              salesRep: { select: { id: true, name: true } },
+            },
+          },
+          redemptions: {
+            take: 1,
+            select: {
+              coupon: {
+                select: {
+                  id: true, code: true, city: true, bdmName: true, gstAddress: true,
+                  salesRep: { select: { id: true, name: true } },
+                },
+              },
+            },
+          },
           payments: { orderBy: { receivedAt: 'desc' } },
           refunds: { orderBy: { refundedAt: 'desc' } },
-          subscription: { select: { packageName: true, startsAt: true, endsAt: true } },
         },
       });
       if (!invoice) return res.status(404).json({ error: 'Invoice not found' });
+      [hydratedInvoice] = await hydrateInvoiceMetadata([invoice]);
     }
 
-    const { html, error } = invoice
-      ? renderInvoiceTemplate(bodyHtml, invoice)
-      : renderWithView(bodyHtml, sampleInvoiceView());
+    const { html, error } = hydratedInvoice
+      ? renderInvoiceTemplate(bodyHtml, hydratedInvoice, issuerSettings, effectiveSettings)
+      : renderWithView(bodyHtml, sampleInvoiceView(issuerSettings, effectiveSettings));
 
     res.json({
-      html: html ? sanitizeLegalHtml(html) : null,
+      html: html ? sanitizeInvoiceHtml(html) : null,
       css: built ? built.css : (css || null),
       error,
       missingTokens: missingRequiredTokens(bodyHtml),
-      usingSampleData: !invoice,
+      usingSampleData: !hydratedInvoice,
+      layoutStyle: effectiveSettings?.layoutStyle || 'CLASSIC',
     });
   } catch (err) {
     // Same structured refusal as the write paths: the generic handler would

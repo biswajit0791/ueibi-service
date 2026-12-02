@@ -99,6 +99,7 @@ const GOAL_OPTIONS = {
     }),
   },
   nonTextTags: ['style', 'script', 'textarea', 'option', 'noscript', 'iframe'],
+  parser: { lowerCaseAttributeNames: false },
 };
 
 /**
@@ -109,4 +110,95 @@ const GOAL_OPTIONS = {
 export function sanitizeGoalHtml(dirty) {
   if (typeof dirty !== 'string') return '';
   return sanitizeHtmlLib(dirty, GOAL_OPTIONS);
+}
+
+const INVOICE_OPTIONS = {
+  allowedTags: [
+    'h1', 'h2', 'h3', 'h4', 'p', 'br', 'hr', 'div', 'span',
+    'strong', 'b', 'em', 'i', 'u', 's', 'sup', 'sub',
+    'ul', 'ol', 'li', 'blockquote', 'code', 'pre', 'a', 'img',
+    'table', 'thead', 'tbody', 'tr', 'th', 'td',
+    'svg', 'path', 'circle', 'rect', 'line', 'polyline',
+  ],
+  allowedAttributes: {
+    '*': ['class', 'style'],
+    a: ['href', 'title', 'target', 'rel', 'class', 'style'],
+    th: ['colspan', 'rowspan', 'class', 'style'],
+    td: ['colspan', 'rowspan', 'class', 'style'],
+    img: ['src', 'alt', 'width', 'height', 'class', 'style'],
+    svg: ['xmlns', 'viewbox', 'viewBox', 'width', 'height', 'fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'preserveaspectratio', 'preserveAspectRatio', 'class', 'style', 'aria-hidden'],
+    path: ['d', 'fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'opacity'],
+    circle: ['cx', 'cy', 'r', 'fill', 'stroke', 'stroke-width', 'opacity'],
+    rect: ['x', 'y', 'width', 'height', 'rx', 'ry', 'fill', 'stroke', 'stroke-width', 'opacity'],
+    line: ['x1', 'y1', 'x2', 'y2', 'stroke', 'stroke-width'],
+    polyline: ['points', 'fill', 'stroke', 'stroke-width'],
+  },
+  allowedStyles: {
+    '*': {
+      'color': [/.*/],
+      'background': [/.*/],
+      'background-color': [/.*/],
+      'background-image': [/.*/],
+      'background-repeat': [/.*/],
+      'background-position': [/.*/],
+      'background-size': [/.*/],
+      'border': [/.*/],
+      'border-top': [/.*/],
+      'border-bottom': [/.*/],
+      'border-left': [/.*/],
+      'border-right': [/.*/],
+      'border-radius': [/.*/],
+      'padding': [/.*/],
+      'padding-top': [/.*/],
+      'padding-bottom': [/.*/],
+      'padding-left': [/.*/],
+      'padding-right': [/.*/],
+      'margin': [/.*/],
+      'margin-top': [/.*/],
+      'margin-bottom': [/.*/],
+      'margin-left': [/.*/],
+      'margin-right': [/.*/],
+      'display': [/.*/],
+      'flex': [/.*/],
+      'flex-direction': [/.*/],
+      'flex-wrap': [/.*/],
+      'align-items': [/.*/],
+      'justify-content': [/.*/],
+      'gap': [/.*/],
+      'font-size': [/.*/],
+      'font-weight': [/.*/],
+      'font-family': [/.*/],
+      'text-align': [/^(left|right|center|justify)$/i],
+      'text-transform': [/.*/],
+      'letter-spacing': [/.*/],
+      'line-height': [/.*/],
+      'width': [/.*/],
+      'max-width': [/.*/],
+      'height': [/.*/],
+      'max-height': [/.*/],
+      'white-space': [/.*/],
+      'box-shadow': [/.*/],
+      'opacity': [/.*/],
+      'vertical-align': [/.*/],
+    },
+  },
+  allowedSchemes: ['http', 'https', 'mailto'],
+  allowedSchemesAppliedToAttributes: ['href', 'src'],
+  transformTags: {
+    a: (tagName, attribs) => ({
+      tagName: 'a',
+      attribs: {
+        ...attribs,
+        ...(attribs.target === '_blank' ? { rel: 'noopener noreferrer' } : {}),
+      },
+    }),
+  },
+  nonTextTags: ['style', 'script', 'textarea', 'option', 'noscript', 'iframe'],
+  parser: { lowerCaseAttributeNames: false },
+};
+
+/** Sanitizes generated invoice HTML while preserving branding layout, logo images, SVG curves, and styling classes. */
+export function sanitizeInvoiceHtml(dirty) {
+  if (typeof dirty !== 'string') return '';
+  return sanitizeHtmlLib(dirty, INVOICE_OPTIONS);
 }

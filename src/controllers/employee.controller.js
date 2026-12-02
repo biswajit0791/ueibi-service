@@ -26,6 +26,7 @@ import {
 import { env } from '../config/env.js';
 import { canCreateRole, getAllowedRoles } from '../lib/roleHierarchy.js';
 import { validatePasswordStrength } from '../lib/passwordPolicy.js';
+import { defaultTemplateVersion } from './invoiceTemplate.controller.js';
 import {
   validateSingleField,
   validateTenantEmail,
@@ -1435,15 +1436,19 @@ export async function payAndAddLicenses(req, res, next) {
         ? paymentMethod
         : 'ONLINE';
 
+      const activeTpl = await defaultTemplateVersion();
       const inv = await prisma.invoice.create({
         data: {
           invoiceNumber,
           tenantId,
+          templateVersionId: activeTpl?.id || null,
           state: 'PAID',
           billToName: tenant.companyName || 'Corporate Client',
           billToGstin: tenant.registration?.gstin || null,
           billToAddress: tenant.gstAddress || tenant.registration?.gstAddress || null,
           billToEmail: req.user.email,
+          city: tenant.city || null,
+          bdmName: tenant.bdmName || null,
           issuedAt: now,
           dueAt: now,
           currency: 'INR',
@@ -3280,17 +3285,21 @@ export async function renewTenantSubscription(req, res, next) {
       generatedInvoiceNumber = invoiceNumber;
 
       const isFullyCovered = netPayable === 0;
+      const activeTpl = await defaultTemplateVersion(tx);
 
       invRecord = await tx.invoice.create({
         data: {
           invoiceNumber,
           tenantId,
           subscriptionId: renewedSub.id,
+          templateVersionId: activeTpl?.id || null,
           state: isFullyCovered ? 'PAID' : 'ISSUED',
           billToName: tenant.companyName || 'Corporate Client',
           billToGstin: tenant.registration?.gstin || null,
           billToAddress: tenant.gstAddress || tenant.registration?.gstAddress || null,
           billToEmail: req.user.email,
+          city: tenant.city || null,
+          bdmName: tenant.bdmName || null,
           issuedAt: now,
           dueAt: now,
           currency: 'INR',

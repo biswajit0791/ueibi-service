@@ -151,6 +151,7 @@ export async function getEffectiveUserPermissions(tenantId, userId) {
         },
       },
       userPermissions: true,
+      capabilities: { select: { capability: true } },
       dataScope: true,
       manager: {
         select: { id: true, name: true, email: true, employeeId: true },
@@ -162,29 +163,50 @@ export async function getEffectiveUserPermissions(tenantId, userId) {
     throw new Error('User not found or deleted');
   }
 
+  // Dual-department accounts (e.g. single email holding HR + Finance permissions) inherit union of both roles
+  const capList = (user.capabilities || []).map((c) => String(c.capability || '').toUpperCase());
+  const hasFinanceOverride = (user.userPermissions || []).some(
+    (up) => up.permissionKey === 'financial.invoices.manage' && up.accessType === 'ALLOW'
+  );
+  const effectiveRoles = [user.role];
+  if ((capList.includes('FINANCE') || hasFinanceOverride) && !effectiveRoles.includes('FINANCE')) {
+    effectiveRoles.push('FINANCE');
+  }
+
   // 2. Fetch tenant custom role ceilings (if stored in database or fallback to ROLE_PERMISSION_CEILINGS)
   const tenantRolePerms = await prisma.rolePermission.findMany({
     where: {
-      OR: [{ tenantId, role: user.role }, { tenantId: null, role: user.role }],
+      OR: [{ tenantId, role: { in: effectiveRoles } }, { tenantId: null, role: { in: effectiveRoles } }],
     },
   });
 
-  const roleConfig = ROLE_PERMISSION_CEILINGS[user.role] || {
-    ceiling: [],
-    defaults: [],
-  };
+  const mergedCeiling = [];
+  const mergedDefaults = [];
+  for (const rName of effectiveRoles) {
+    const cfg = ROLE_PERMISSION_CEILINGS[rName];
+    if (cfg) {
+      mergedCeiling.push(...(cfg.ceiling || []));
+      mergedDefaults.push(...(cfg.defaults || []));
+    }
+  }
 
-  // Ceiling set: if tenant has configured custom ceilings in DB, use them, otherwise use ROLE_PERMISSION_CEILINGS
+  // Ceiling set: if tenant has configured custom ceilings in DB, use them alongside dual role baselines
   const roleCeilingSet = new Set(
     tenantRolePerms.length > 0
-      ? tenantRolePerms.filter((rp) => rp.isCeiling).map((rp) => rp.permissionKey)
-      : roleConfig.ceiling
+      ? [
+          ...tenantRolePerms.filter((rp) => rp.isCeiling).map((rp) => rp.permissionKey),
+          ...(effectiveRoles.length > 1 ? mergedCeiling : []),
+        ]
+      : mergedCeiling
   );
 
   const roleDefaultsSet = new Set(
     tenantRolePerms.length > 0
-      ? tenantRolePerms.filter((rp) => rp.isAllowed).map((rp) => rp.permissionKey)
-      : roleConfig.defaults
+      ? [
+          ...tenantRolePerms.filter((rp) => rp.isAllowed).map((rp) => rp.permissionKey),
+          ...(effectiveRoles.length > 1 ? mergedDefaults : []),
+        ]
+      : mergedDefaults
   );
 
   // 3. User overrides map

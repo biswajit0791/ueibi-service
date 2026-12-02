@@ -11,7 +11,9 @@ import {
 import { issuePasswordResetLink } from './passwordReset.service.js';
 import { notifyStakeholders } from '../lib/notify.js';
 import { sendMail } from '../lib/mailer.js';
-import { renderHrActivatedEmail } from '../lib/emailTemplates.js';
+import { renderDepartmentSetupEmail } from '../lib/emailTemplates.js';
+import { ensurePermissionsCatalogSeeded } from './permission.service.js';
+import { defaultTemplateVersion } from '../controllers/invoiceTemplate.controller.js';
 import {
   resolveBillingMetadata,
   syncTenantMetadata,
@@ -65,16 +67,113 @@ async function commitCouponUsage(tx, coupon, registrationId = null, tenantId = n
   }
 }
 
+async function provisionDepartmentUser(tx, { tenantId, email, name, role, designation }) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail) return null;
+
+  const existing = await tx.tenantUser.findFirst({
+    where: { email: { equals: cleanEmail, mode: 'insensitive' } },
+  });
+  if (existing) {
+    // Same tenant idempotency -> reuse; different tenant -> refuse overwrite/duplication
+    return existing.tenantId === tenantId ? existing : null;
+  }
+
+  const dummyHash = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 10);
+  return tx.tenantUser.create({
+    data: {
+      tenantId,
+      email: cleanEmail,
+      passwordHash: dummyHash,
+      name: String(name || designation || 'Department Head').trim(),
+      role,
+      // Stays INVITED (pending activation) until the user sets their own password via the token link.
+      status: 'INVITED',
+      mustChangePassword: true,
+      passwordChangedAt: null,
+      designation,
+    },
+  });
+}
+
+/**
+ * Dispatches one branded Set Password activation email unless one was already sent
+ * for this registration + email + event, preventing duplicate activation emails on retries.
+ */
+async function sendDepartmentActivationEmail({
+  registration,
+  user,
+  roleLabel,
+  event,
+  isFinance = false,
+  isDualRole = false,
+  licenseCount,
+  paymentAmountText,
+  expiresHours = 24,
+}) {
+  if (!user?.email) return { skipped: true, reason: 'NO_USER' };
+
+  const alreadySent = await prisma.notificationLog.findFirst({
+    where: {
+      registrationId: registration.id,
+      recipient: { equals: user.email, mode: 'insensitive' },
+      event,
+      status: 'SENT',
+    },
+    select: { id: true },
+  }).catch(() => null);
+
+  if (alreadySent) {
+    return { skipped: true, reason: 'ALREADY_SENT' };
+  }
+
+  const { resetUrl } = await issuePasswordResetLink(user.id, {
+    expiresMinutes: expiresHours * 60,
+    path: '/set-password',
+  });
+
+  const { html, text } = renderDepartmentSetupEmail({
+    setupUrl: resetUrl,
+    expiresHours,
+    name: user.name,
+    email: user.email,
+    companyName: registration.companyName,
+    roleLabel,
+    isFinance,
+    isDualRole,
+    licenseCount,
+    paymentAmountText,
+  });
+
+  const subject = isDualRole
+    ? `Activate Your HR & Finance Account — ${registration.companyName}`
+    : isFinance
+      ? `Activate Your Finance Account & Set Password — ${registration.companyName}`
+      : `Activate Your HR Account & Set Password — ${registration.companyName}`;
+
+  await sendMail({
+    to: user.email,
+    subject,
+    text,
+    html,
+    event,
+    registrationId: registration.id,
+  });
+
+  return { skipped: false, setupUrl: resetUrl };
+}
+
 /**
  * Idempotent, transaction-safe automatic tenant activation upon verified payment.
  *
  * Requirements:
  * 1. Activates Tenant with exact licenseLimit chosen by CMD.
  * 2. Creates Annual Subscription.
- * 3. Creates CMD User (SUPER_ADMIN) using their chosen password.
- * 4. Creates HR and Finance users with individual, secure, time-limited password setup links.
+ * 3. Creates CMD User (SUPER_ADMIN) using their chosen password (ACTIVE).
+ * 4. Creates HR and/or Finance users with status INVITED and independent Set Password links
+ *    (or a single combined HR + FINANCE capability account if shared email; skipped if Not Required / CMD).
  * 5. Records audit logs and marks registration as ACTIVE.
- * 6. Dispatches confirmation emails to all stakeholders.
+ * 6. Dispatches confirmation & activation emails without duplication.
  */
 export async function activateTenantFromRegistration({
   registrationId,
@@ -151,8 +250,10 @@ export async function activateTenantFromRegistration({
     ? registration.licenseQuantity
     : 10;
 
+  await ensurePermissionsCatalogSeeded().catch(() => {});
+
   // Execute atomic activation transaction
-  const { tenant, updatedRegistration, hrUser, financeUser } = await prisma.$transaction(
+  const { tenant, updatedRegistration, hrUser, financeUser, isDualRole } = await prisma.$transaction(
     async (tx) => {
       // 1. Update Registration Status
       const updatedReg = await tx.companyRegistration.update({
@@ -227,13 +328,17 @@ export async function activateTenantFromRegistration({
       }
 
       // 3b. Create Tax Invoice (PAID) and Payment Record
-      const invoiceNumber = await nextInvoiceNumber(tx, startsAt);
+      const [invoiceNumber, activeTpl] = await Promise.all([
+        nextInvoiceNumber(tx, startsAt),
+        defaultTemplateVersion(tx),
+      ]);
       const createdInvoice = await tx.invoice.create({
         data: {
           invoiceNumber,
           tenantId: createdTenant.id,
           subscriptionId: createdSub.id,
           registrationId: registration.id,
+          templateVersionId: activeTpl?.id || null,
           state: 'PAID',
           billToName: registration.companyName,
           billToGstin: registration.gstin || null,
@@ -279,44 +384,28 @@ export async function activateTenantFromRegistration({
         },
       });
 
-      // 4. Create CMD User (SUPER_ADMIN)
-      await tx.tenantUser.create({
-        data: {
-          tenantId: createdTenant.id,
-          email: registration.email,
-          passwordHash: registration.passwordHash,
-          name: registration.fullName,
-          role: 'SUPER_ADMIN',
-          status: 'ACTIVE',
-          mustChangePassword: false,
-          designation: registration.designation || 'CMD',
-        },
+      // 4. Create CMD User (SUPER_ADMIN — already has password chosen during registration)
+      const cmdEmailClean = String(registration.email || '').trim().toLowerCase();
+      const existingCmd = await tx.tenantUser.findFirst({
+        where: { email: { equals: cmdEmailClean, mode: 'insensitive' } },
       });
-
-      // 5. Create HR User (if required and distinct email)
-      let createdHr = null;
-      if (
-        !registration.hrNotRequired &&
-        registration.hrEmail &&
-        registration.hrEmail.toLowerCase() !== registration.email.toLowerCase()
-      ) {
-        const dummyHash = await bcrypt.hash(crypto.randomBytes(24).toString('hex'), 10);
-        createdHr = await tx.tenantUser.create({
+      if (!existingCmd) {
+        await tx.tenantUser.create({
           data: {
             tenantId: createdTenant.id,
-            email: registration.hrEmail,
-            passwordHash: dummyHash,
-            name: registration.hrName || 'HR Head',
-            role: 'HR',
+            email: cmdEmailClean,
+            passwordHash: registration.passwordHash,
+            name: registration.fullName,
+            role: 'SUPER_ADMIN',
             status: 'ACTIVE',
-            mustChangePassword: true,
-            designation: 'HR Head',
+            mustChangePassword: false,
+            passwordChangedAt: startsAt,
+            designation: registration.designation || 'CMD',
           },
         });
       }
 
-      // 6. Create Finance User (if required and distinct email)
-      let createdFinance = null;
+      // 5. Create HR & Finance accounts (respecting Not Required / CMD and shared-email deduplication)
       const hrEmailClean = (!registration.hrNotRequired && registration.hrEmail)
         ? registration.hrEmail.trim().toLowerCase()
         : null;
@@ -324,37 +413,73 @@ export async function activateTenantFromRegistration({
         ? registration.financeEmail.trim().toLowerCase()
         : null;
 
-      if (
-        finEmailClean &&
-        finEmailClean !== registration.email.toLowerCase() &&
-        (!hrEmailClean || finEmailClean !== hrEmailClean)
-      ) {
-        const dummyHash = await bcrypt.hash(crypto.randomBytes(24).toString('hex'), 10);
-        createdFinance = await tx.tenantUser.create({
-          data: {
+      const hrEligible = Boolean(hrEmailClean && hrEmailClean !== cmdEmailClean);
+      const finEligible = Boolean(finEmailClean && finEmailClean !== cmdEmailClean);
+      const sharedHrFinance = Boolean(hrEligible && finEligible && hrEmailClean === finEmailClean);
+
+      let createdHr = null;
+      let createdFinance = null;
+
+      if (sharedHrFinance) {
+        // Single account holding BOTH HR role permissions AND explicit Finance permissions (consumes 1 license)
+        createdHr = await provisionDepartmentUser(tx, {
+          tenantId: createdTenant.id,
+          email: hrEmailClean,
+          name: registration.hrName || registration.financeName || 'HR & Finance Head',
+          role: 'HR',
+          designation: 'HR & Finance Head',
+        });
+        if (createdHr) {
+          const financePermKeys = [
+            'financial.invoices.view',
+            'financial.invoices.manage',
+            'reports.analytics.view',
+            'reports.analytics.export',
+          ];
+          for (const permissionKey of financePermKeys) {
+            await tx.userPermission.upsert({
+              where: {
+                tenantId_userId_permissionKey: {
+                  tenantId: createdTenant.id,
+                  userId: createdHr.id,
+                  permissionKey,
+                },
+              },
+              update: {
+                accessType: 'ALLOW',
+                source: 'MANUAL_OVERRIDE',
+                reason: 'Shared HR & Finance Head provisioning',
+              },
+              create: {
+                tenantId: createdTenant.id,
+                userId: createdHr.id,
+                permissionKey,
+                accessType: 'ALLOW',
+                source: 'MANUAL_OVERRIDE',
+                reason: 'Shared HR & Finance Head provisioning',
+              },
+            });
+          }
+        }
+      } else {
+        if (hrEligible) {
+          createdHr = await provisionDepartmentUser(tx, {
             tenantId: createdTenant.id,
-            email: registration.financeEmail,
-            passwordHash: dummyHash,
+            email: hrEmailClean,
+            name: registration.hrName || 'HR Head',
+            role: 'HR',
+            designation: 'HR Head',
+          });
+        }
+        if (finEligible) {
+          createdFinance = await provisionDepartmentUser(tx, {
+            tenantId: createdTenant.id,
+            email: finEmailClean,
             name: registration.financeName || 'Finance Head',
             role: 'FINANCE',
-            status: 'ACTIVE',
-            mustChangePassword: true,
             designation: 'Finance Head',
-          },
-        });
-      } else if (
-        finEmailClean &&
-        hrEmailClean &&
-        finEmailClean === hrEmailClean &&
-        createdHr
-      ) {
-        // One employee manages both HR and Finance! Consume 1 licence and designate both responsibilities.
-        await tx.tenantUser.update({
-          where: { id: createdHr.id },
-          data: {
-            designation: 'HR & Finance Head',
-          },
-        });
+          });
+        }
       }
 
       // 7. Consume Coupon if applied
@@ -400,42 +525,22 @@ export async function activateTenantFromRegistration({
         updatedRegistration: updatedReg,
         hrUser: createdHr,
         financeUser: createdFinance,
+        isDualRole: sharedHrFinance,
       };
     },
     { timeout: 30000 }
   );
 
-  // Issue independent password setup links for HR and Finance
-  let hrSetupUrl = null;
-  let financeSetupUrl = null;
+  // Send stakeholder notifications (CMD + Ops get workspace summary; HR / Finance get Set Password links)
+  let hrSetupResult = null;
+  let financeSetupResult = null;
 
-  try {
-    if (hrUser) {
-      const res = await issuePasswordResetLink(hrUser.id, { expiresMinutes: 1440 }); // 24 hours
-      hrSetupUrl = res.resetUrl;
-    }
-  } catch (err) {
-    console.error('[ACTIVATION] Failed to issue HR password reset link:', err);
-  }
-
-  try {
-    if (financeUser) {
-      const res = await issuePasswordResetLink(financeUser.id, { expiresMinutes: 1440 });
-      financeSetupUrl = res.resetUrl;
-    }
-  } catch (err) {
-    console.error('[ACTIVATION] Failed to issue Finance password reset link:', err);
-  }
-
-  // Send stakeholder notifications
   try {
     const paymentAmountStr = registration.totalAmount
       ? `₹${Number(registration.totalAmount).toLocaleString('en-IN')}`
       : 'Paid';
-    const gstinDisplay = registration.gstin || 'Not Provided';
-    const couponDisplay = registration.coupon ? `${registration.coupon.code} (₹${Number(registration.discountAmount || 0).toLocaleString('en-IN')} discount)` : 'None';
 
-    // 1. General stakeholder notification
+    // 1. CMD & UEIBI Ops workspace activation confirmation
     await notifyStakeholders({
       registration: updatedRegistration,
       event: 'HR_ACTIVATED',
@@ -443,49 +548,45 @@ export async function activateTenantFromRegistration({
       message: `Tenant ${registration.companyName} has been automatically activated following verified payment of ${paymentAmountStr} for ${licenseLimit} licenses.`,
     });
 
-    // 2. Customized invitations with password-setup links for HR & Finance
-    if (hrUser && hrSetupUrl) {
-      await sendMail({
-        to: hrUser.email,
-        subject: `Welcome to Karyam — Set up your HR account for ${registration.companyName}`,
-        text: `Your HR account for ${registration.companyName} is ready. Set your password here: ${hrSetupUrl}`,
-        html: `
-          <div style="font-family: sans-serif; padding: 20px; color: #1e293b;">
-            <h2>Welcome to Karyam, ${hrUser.name}!</h2>
-            <p>Your organization account for <strong>${registration.companyName}</strong> has been activated.</p>
-            <p>Purchased Licenses: <strong>${licenseLimit}</strong></p>
-            <p style="margin: 24px 0;">
-              <a href="${hrSetupUrl}" style="background: #4f46e5; color: #fff; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: 700;">
-                Set Your Password &rarr;
-              </a>
-            </p>
-            <p style="font-size: 13px; color: #64748b;">This secure setup link is valid for 24 hours.</p>
-          </div>
-        `,
-        event: 'HR_INVITATION',
+    // 2. Branded Set Password activation links (idempotent — skipped automatically if already sent)
+    if (isDualRole && hrUser) {
+      hrSetupResult = await sendDepartmentActivationEmail({
+        registration: updatedRegistration,
+        user: hrUser,
+        roleLabel: 'HR & Finance Head',
+        event: 'HR_FINANCE_INVITATION',
+        isFinance: true,
+        isDualRole: true,
+        licenseCount: licenseLimit,
+        paymentAmountText: paymentAmountStr,
+        expiresHours: 24,
       });
-    }
-
-    if (financeUser && financeSetupUrl) {
-      await sendMail({
-        to: financeUser.email,
-        subject: `Payment Confirmed & Account Activated — ${registration.companyName}`,
-        text: `Payment of ${paymentAmountStr} confirmed. Set your Finance account password here: ${financeSetupUrl}`,
-        html: `
-          <div style="font-family: sans-serif; padding: 20px; color: #1e293b;">
-            <h2>Payment Confirmed — ${registration.companyName}</h2>
-            <p>Payment of <strong>${paymentAmountStr}</strong> has been verified. Transaction ID: <code>${transactionId || registration.transactionId || 'N/A'}</code>.</p>
-            <p>GSTIN: <strong>${gstinDisplay}</strong> | Applied Coupon: <strong>${couponDisplay}</strong></p>
-            <p style="margin: 24px 0;">
-              <a href="${financeSetupUrl}" style="background: #4f46e5; color: #fff; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: 700;">
-                Set Your Password &rarr;
-              </a>
-            </p>
-            <p style="font-size: 13px; color: #64748b;">This secure setup link is valid for 24 hours.</p>
-          </div>
-        `,
-        event: 'FINANCE_INVITATION',
-      });
+    } else {
+      if (hrUser) {
+        hrSetupResult = await sendDepartmentActivationEmail({
+          registration: updatedRegistration,
+          user: hrUser,
+          roleLabel: 'HR Head',
+          event: 'HR_INVITATION',
+          isFinance: false,
+          isDualRole: false,
+          licenseCount: licenseLimit,
+          expiresHours: 24,
+        });
+      }
+      if (financeUser) {
+        financeSetupResult = await sendDepartmentActivationEmail({
+          registration: updatedRegistration,
+          user: financeUser,
+          roleLabel: 'Finance Head',
+          event: 'FINANCE_INVITATION',
+          isFinance: true,
+          isDualRole: false,
+          licenseCount: licenseLimit,
+          paymentAmountText: paymentAmountStr,
+          expiresHours: 24,
+        });
+      }
     }
   } catch (err) {
     console.error('[ACTIVATION] Error sending activation emails:', err);
@@ -495,6 +596,13 @@ export async function activateTenantFromRegistration({
     tenant,
     status: 'ACTIVE',
     licenseLimit,
+    isDualRole,
+    accounts: {
+      hrUserId: hrUser?.id || null,
+      financeUserId: financeUser?.id || null,
+      hrEmailDispatched: Boolean(hrSetupResult && !hrSetupResult.skipped),
+      financeEmailDispatched: Boolean(financeSetupResult && !financeSetupResult.skipped),
+    },
   };
 }
 
