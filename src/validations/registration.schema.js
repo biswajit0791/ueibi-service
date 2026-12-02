@@ -193,6 +193,7 @@ export const registrationSchema = z
     promoCode: z.string().trim().optional().nullable(),
     logoUrl: z.string().trim().max(1000).optional().nullable().or(z.literal('')),
     paymentMode: z.enum(['ONLINE', 'CHEQUE']).optional().default('ONLINE'),
+    handoffToFinance: z.boolean().optional().default(false),
     chequeNumber: z.string().trim().max(100).optional().nullable().or(z.literal('')),
     chequeDate: z.string().trim().optional().nullable().or(z.literal('')),
     chequeBankName: z.string().trim().max(150).optional().nullable().or(z.literal('')),
@@ -307,7 +308,7 @@ export const registrationSchema = z
       });
     }
 
-    if (data.paymentMode === 'CHEQUE') {
+    if (data.paymentMode === 'CHEQUE' && !data.handoffToFinance) {
       const hasChequeNum = Boolean(data.chequeNumber && data.chequeNumber.trim());
       const hasChequeDate = Boolean(data.chequeDate && data.chequeDate.trim());
       const hasProof = Boolean(data.chequeProofUrl && data.chequeProofUrl.trim());
@@ -320,3 +321,8 @@ export const registrationSchema = z
       }
     }
   });
+
+export const resendPaymentLinkSchema = z.object({
+  draftToken: z.string().trim().optional().nullable(),
+  email: z.string().trim().email('Valid email address required').optional().nullable(),
+});

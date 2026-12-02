@@ -8,6 +8,11 @@
  * 4. Auto-generates renewal draft invoices for upcoming term transitions.
  */
 import { prisma } from '../lib/prisma.js';
+import {
+  resolveBillingMetadata,
+  getTenantExtraMetadataMap,
+  getRegistrationExtraMetadataMap,
+} from '../lib/companyBillingMetadata.js';
 
 export async function runSubscriptionLifecycleCheck() {
   const now = new Date();
@@ -27,14 +32,23 @@ export async function runSubscriptionLifecycleCheck() {
         endsAt: { not: null },
       },
       include: {
+        salesRep: { select: { id: true, name: true } },
         tenant: {
           include: {
-            registration: { select: { gstin: true, gstAddress: true, email: true } },
+            registration: {
+              select: {
+                id: true, gstin: true, gstAddress: true, email: true,
+                coupon: { select: { id: true, city: true, bdmName: true, gstAddress: true, salesRep: { select: { id: true, name: true } } } },
+              },
+            },
           },
         },
         package: true,
       },
     });
+
+    const tenantMetaMap = await getTenantExtraMetadataMap(activeSubs.map((s) => s.tenantId));
+    const regMetaMap = await getRegistrationExtraMetadataMap(activeSubs.map((s) => s.tenant?.registration?.id));
 
     results.checked = activeSubs.length;
 
@@ -71,15 +85,26 @@ export async function runSubscriptionLifecycleCheck() {
           const gstAmount = Math.round(subtotal * 0.18 * 100) / 100;
           const totalAmount = subtotal + gstAmount;
 
+          const autoMeta = resolveBillingMetadata({
+            registration: sub.tenant.registration || null,
+            registrationMeta: sub.tenant.registration?.id ? regMetaMap[sub.tenant.registration.id] : null,
+            subscription: sub,
+            tenant: sub.tenant,
+            tenantMeta: tenantMetaMap[sub.tenantId] || null,
+          });
+
           await prisma.invoice.create({
             data: {
               tenantId: sub.tenantId,
               subscriptionId: sub.id,
+              registrationId: sub.tenant.registration?.id || null,
               state: 'DRAFT',
               billToName: sub.tenant.companyName,
               billToGstin: sub.tenant.registration?.gstin || null,
-              billToAddress: sub.tenant.gstAddress || sub.tenant.registration?.gstAddress || null,
+              billToAddress: autoMeta.gstAddress,
               billToEmail: sub.tenant.registration?.email || (sub.tenant.domainName ? `billing@${sub.tenant.domainName}` : 'admin@karyam.io'),
+              city: autoMeta.city,
+              bdmName: autoMeta.bdmName,
               quantity,
               unitPrice,
               subtotalAmount: subtotal,

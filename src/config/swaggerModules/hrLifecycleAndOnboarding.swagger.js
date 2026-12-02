@@ -1359,5 +1359,63 @@ export const hrLifecycleAndOnboardingSwagger = {
         'Verification token and confirmation',
       ),
     },
+    '/public/mou/registrations/{id}/resend-payment-link': {
+      post: {
+        tags: ['Registration'],
+        operationId: 'resendPublicMouPaymentLink',
+        summary: 'Resend Payment & Workspace Activation Link (MOU Registration)',
+        description: 'Rotates any prior unconsumed payment action token and emails a fresh secure payment/activation link to the authorized Finance or CMD recipient.',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  draftToken: { type: 'string' },
+                  email: { type: 'string', format: 'email' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          200: { description: 'Fresh payment link sent successfully' },
+          403: { description: 'Unauthorized resend request' },
+          404: { description: 'Registration not found' },
+          409: { description: 'Workspace already active / payment completed' },
+        },
+      },
+    },
+    '/registrations/{id}/resend-payment-link': {
+      post: {
+        tags: ['Registration'],
+        operationId: 'resendRegistrationPaymentLink',
+        summary: 'Resend Payment & Workspace Activation Link (Alias)',
+        description: 'Alias of /public/mou/registrations/{id}/resend-payment-link.',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  draftToken: { type: 'string' },
+                  email: { type: 'string', format: 'email' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          200: { description: 'Fresh payment link sent successfully' },
+          403: { description: 'Unauthorized resend request' },
+          404: { description: 'Registration not found' },
+          409: { description: 'Workspace already active / payment completed' },
+        },
+      },
+    },
   },
 };

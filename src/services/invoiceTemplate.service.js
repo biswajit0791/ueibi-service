@@ -57,6 +57,8 @@ export const TOKEN_REFERENCE = [
     ['billToGstin', 'Their GSTIN, blank if none'],
     ['billToAddress', 'Customer GST / billing address, blank if none'],
     ['billToEmail', 'Billing email'],
+    ['city', 'Customer city'],
+    ['bdmName', 'BDM / account owner name'],
   ] },
   { group: 'Amounts', tokens: [
     ['quantity', 'Number of licences'],
@@ -146,6 +148,8 @@ export function buildInvoiceView(invoice) {
     billToGstin: invoice.billToGstin || '',
     billToAddress: invoice.billToAddress || '',
     billToEmail: invoice.billToEmail,
+    city: invoice.city || '',
+    bdmName: invoice.bdmName || '',
 
     quantity: invoice.quantity,
     unitPrice: inr(num(invoice.unitPrice)),

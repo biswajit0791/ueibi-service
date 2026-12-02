@@ -4,8 +4,8 @@ import { prisma } from '../lib/prisma.js';
 import { env } from '../config/env.js';
 import { findActionToken } from '../lib/actionTokens.js';
 import { computePricing, couponValidationError } from '../lib/pricing.js';
-import { generateRawToken, hashToken } from '../lib/tokens.js';
 import { notifyStakeholders } from '../lib/notify.js';
+import { reissueAndSendPaymentLink } from '../lib/paymentActivationMail.js';
 import { activateTenantFromRegistration } from '../services/tenantActivation.service.js';
 import { getRegistrationConfig } from '../services/registrationConfig.service.js';
 import {
@@ -50,12 +50,23 @@ async function resolveFinanceToken(req, res, { allowActive = false } = {}) {
     return null;
   }
   if (actionToken.expiresAt.getTime() < Date.now()) {
-    res.status(410).json({ error: 'This link has expired' });
+    res.status(410).json({
+      error: 'This payment and activation link has expired.',
+      code: 'TOKEN_EXPIRED',
+      canResend: true,
+    });
     return null;
   }
-  const { status } = actionToken.registration;
+  const { status, paymentStatus } = actionToken.registration;
   if (status === 'ACTIVE' && allowActive) {
     return actionToken;
+  }
+  if (status === 'ACTIVE' || paymentStatus === 'PAID') {
+    res.status(409).json({
+      error: 'Payment has already been completed and this workspace is already active.',
+      code: 'ALREADY_PAID',
+    });
+    return null;
   }
   if (status !== 'PENDING_FINANCE_REVIEW' && status !== 'PENDING_CHEQUE_CONFIRMATION') {
     res.status(410).json({ error: 'This registration has already been processed by Finance' });
@@ -556,9 +567,13 @@ export async function verifyPayment(req, res, next) {
       });
     }
 
-    // ── 4. Record payment details on registration ──
-    await prisma.companyRegistration.update({
-      where: { id: registration.id },
+    // ── 4. Atomic duplicate-payment guard & update registration ──
+    const paymentLock = await prisma.companyRegistration.updateMany({
+      where: {
+        id: registration.id,
+        status: { not: 'ACTIVE' },
+        paymentStatus: { not: 'PAID' },
+      },
       data: {
         paymentMethod: 'ONLINE',
         paymentReference: data.razorpay_order_id,
@@ -574,6 +589,12 @@ export async function verifyPayment(req, res, next) {
         financeApprovedAt: new Date(),
       },
     });
+    if (paymentLock.count === 0) {
+      return res.status(409).json({
+        error: 'Payment has already been processed for this registration.',
+        code: 'ALREADY_PAID',
+      });
+    }
 
     // ── 5. Automatic Tenant Activation upon Verified Payment ──
     const activationResult = await activateTenantFromRegistration({
@@ -590,6 +611,43 @@ export async function verifyPayment(req, res, next) {
       paymentReference: data.razorpay_order_id,
       transactionId: data.razorpay_payment_id,
       message: 'Payment verified and tenant activated successfully!',
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * POST /api/finance/registrations/:token/resend-link
+ * Issues a fresh payment/activation token for an expired or uncompleted token
+ * and dispatches the email to the authorized recipient (Finance or CMD).
+ */
+export async function resendTokenPaymentLink(req, res, next) {
+  try {
+    const parsedParams = tokenParamSchema.safeParse(req.params);
+    if (!parsedParams.success) {
+      return res.status(400).json({ error: 'Invalid link parameter', details: parsedParams.error.issues });
+    }
+    const existingToken = await findActionToken(parsedParams.data.token, 'FINANCE');
+    if (!existingToken) {
+      return res.status(404).json({ error: 'Invalid payment link.' });
+    }
+
+    const reg = existingToken.registration;
+    if (reg.status === 'ACTIVE' || reg.paymentStatus === 'PAID') {
+      return res.status(409).json({
+        error: 'This workspace is already active and payment has already been completed.',
+        code: 'ALREADY_PAID',
+      });
+    }
+
+    const result = await reissueAndSendPaymentLink(reg);
+
+    return res.json({
+      sent: result.mail.status !== 'FAILED',
+      recipientMasked: result.recipientMasked,
+      expiresAt: result.expiresAt,
+      message: `A fresh payment and activation link has been sent to ${result.recipientMasked}.`,
     });
   } catch (err) {
     next(err);

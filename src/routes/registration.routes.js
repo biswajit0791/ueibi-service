@@ -13,6 +13,7 @@ import {
   uploadChequeProof,
   saveRegistrationDraft,
   getRegistrationDraft,
+  resendRegistrationPaymentLink,
 } from '../controllers/registration.controller.js';
 import { otpRateLimit, mouValidationRateLimit } from '../middleware/rateLimit.js';
 import { logoUploadMiddleware, chequeProofUploadMiddleware } from '../middleware/logoUpload.js';
@@ -55,7 +56,9 @@ router.post('/public/mou/verify-email-otp', otpRateLimit, verifyOtp);
 router.post('/registrations/otp/request', otpRateLimit, requestOtp);
 router.post('/registrations/otp/verify', otpRateLimit, verifyOtp);
 
-// Final Registration Submission
+// Final Registration Submission & Resend Payment Link
 router.post('/registrations', createRegistration);
+router.post('/public/mou/registrations/:id/resend-payment-link', otpRateLimit, resendRegistrationPaymentLink);
+router.post('/registrations/:id/resend-payment-link', otpRateLimit, resendRegistrationPaymentLink);
 
 export default router;

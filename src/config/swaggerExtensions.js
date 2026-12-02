@@ -3978,6 +3978,20 @@ export const swaggerExtensions = {
         },
       },
     },
+    '/finance/registrations/{token}/resend-link': {
+      post: {
+        tags: ['Registration'],
+        operationId: 'resendFinancePaymentLink',
+        summary: 'Reissue an expired or pending tokenized payment link',
+        description: 'Looks up an existing (including expired) Finance payment token, expires old unconsumed tokens, mints a fresh token, and emails the authorized Finance or CMD contact.',
+        parameters: [{ name: 'token', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: {
+          200: { description: 'Fresh payment & activation link dispatched' },
+          404: { description: 'Invalid link token' },
+          409: { description: 'Workspace already active / payment completed (ALREADY_PAID)' },
+        },
+      },
+    },
     '/team/weightage-summary': {
       get: {
         tags: ['Tasks'],

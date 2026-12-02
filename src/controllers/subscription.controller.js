@@ -33,6 +33,11 @@ import {
   calculateSubscriptionExtension,
   recordPromotionRedemption,
 } from '../services/promotion.service.js';
+import {
+  resolveBillingMetadata,
+  getTenantExtraMetadataMap,
+  getRegistrationExtraMetadataMap,
+} from '../lib/companyBillingMetadata.js';
 
 /**
  * Platform Sales/BD sells at the package price and discounts only through a
@@ -158,17 +163,41 @@ async function raiseInvoiceFor(tx, {
     ? `Promotional Extension Applied: ${subscription.paidDurationMonths || 12} Months Paid + ${subscription.freeDurationMonths} Months Free (Total ${subscription.totalDurationMonths} Months access).`
     : null;
 
+  const [tenantMetaMap, regMetaMap] = await Promise.all([
+    getTenantExtraMetadataMap([tenant.id]),
+    getRegistrationExtraMetadataMap(tenant.registration?.id ? [tenant.registration.id] : []),
+  ]);
+  let subWithRep = subscription;
+  if (subscription.salesRepId && !subscription.salesRep?.name) {
+    const rep = await tx.tenantUser.findUnique({
+      where: { id: subscription.salesRepId },
+      select: { id: true, name: true },
+    });
+    if (rep) subWithRep = { ...subscription, salesRep: rep };
+  }
+  const invoiceMeta = resolveBillingMetadata({
+    coupon,
+    registration: tenant.registration || null,
+    registrationMeta: tenant.registration?.id ? regMetaMap[tenant.registration.id] : null,
+    subscription: subWithRep,
+    tenant,
+    tenantMeta: tenantMetaMap[tenant.id] || null,
+  });
+
   const invoice = await tx.invoice.create({
     data: {
       invoiceNumber,
       tenantId: tenant.id,
       subscriptionId: subscription.id,
+      registrationId: tenant.registration?.id || null,
       state: 'ISSUED',
       issuedAt: new Date(),
       billToName: tenant.companyName,
       billToGstin: tenant.registration?.gstin || null,
-      billToAddress: tenant.gstAddress || tenant.registration?.gstAddress || null,
+      billToAddress: invoiceMeta.gstAddress,
       billToEmail,
+      city: invoiceMeta.city,
+      bdmName: invoiceMeta.bdmName,
       ...priced,
       creditRedeemed,
       totalAmount: finalTotal,
@@ -229,7 +258,17 @@ async function loadBillableTenant(res, tenantId) {
     where: { id: tenantId },
     select: {
       id: true, companyName: true, isPlatform: true, licenseLimit: true, planEndsAt: true, creditBalance: true, gstAddress: true,
-      registration: { select: { email: true, gstin: true, gstAddress: true } },
+      registration: {
+        select: {
+          id: true, email: true, gstin: true, gstAddress: true,
+          coupon: {
+            select: {
+              id: true, code: true, city: true, bdmName: true, gstAddress: true,
+              salesRep: { select: { id: true, name: true } },
+            },
+          },
+        },
+      },
       users: {
         where: { role: { in: ['SUPER_ADMIN', 'ADMIN'] }, isDeleted: false, status: 'ACTIVE' },
         select: { email: true },
@@ -415,7 +454,13 @@ export async function startSubscription(req, res, next) {
 
     let coupon = null;
     if (couponCode) {
-      coupon = await prisma.coupon.findUnique({ where: { code: couponCode.toUpperCase() } });
+      coupon = await prisma.coupon.findUnique({
+        where: { code: couponCode.toUpperCase() },
+        include: {
+          salesRep: { select: { id: true, name: true } },
+          cityRef: { select: { id: true, name: true } },
+        },
+      });
       const problem = couponValidationError(coupon);
       if (problem) return res.status(400).json({ error: problem, code: 'COUPON_INVALID' });
     }
@@ -448,7 +493,7 @@ export async function startSubscription(req, res, next) {
     const endsAt = pkg.termMonths ? ext.endsAt : null;
     const state = subscriptionStateOf({ startsAt, endsAt, cancelledAt: null });
 
-    const effectiveSalesRepId = data.salesRepId || (req.user?.role === 'PLATFORM_SALES' ? req.user.id : null);
+    const effectiveSalesRepId = coupon?.salesRepId || data.salesRepId || (req.user?.role === 'PLATFORM_SALES' ? req.user.id : null);
 
     const result = await withInvoiceNumber((invoiceNumber) => prisma.$transaction(async (tx) => {
       const subscription = await tx.subscription.create({

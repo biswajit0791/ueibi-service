@@ -15,6 +15,8 @@ import { generateTenantCode } from '../lib/slug.js';
 import { notifyStakeholders } from '../lib/notify.js';
 import { sendMail } from '../lib/mailer.js';
 import { renderOtpEmail } from '../lib/emailTemplates.js';
+import { sendRegistrationPaymentEmail, reissueAndSendPaymentLink } from '../lib/paymentActivationMail.js';
+import { syncRegistrationMetadata } from '../lib/companyBillingMetadata.js';
 import { computePricing, couponValidationError } from '../lib/pricing.js';
 import { getRegistrationConfig } from '../services/registrationConfig.service.js';
 import { computeRegistrationPricing, calculateLicenceBreakdown } from '../services/licenceCalculation.service.js';
@@ -35,6 +37,7 @@ import {
   publicPricingPreviewSchema,
   validateCouponSchema,
   saveDraftSchema,
+  resendPaymentLinkSchema,
 } from '../validations/registration.schema.js';
 
 async function resolveDraftRegistrationId(draftToken) {
@@ -204,9 +207,11 @@ async function evaluateCouponAndPricing(payload) {
           code: coupon.code,
           discountType: coupon.discountType,
           discountValue: Number(coupon.discountValue),
-          bdmName: coupon.bdmName || coupon.salesRep?.name || null,
+          bdmName: coupon.salesRep?.name || coupon.bdmName || null,
           salesRepId: coupon.salesRepId || null,
           companyName: coupon.companyName || null,
+          city: coupon.city || null,
+          cityId: coupon.cityId || null,
           totalLicenses: coupon.totalLicenses || null,
           subscriptionYears: coupon.subscriptionYears || null,
           promoMonths: coupon.promoMonths || 0,
@@ -1601,6 +1606,13 @@ export async function createRegistration(req, res, next) {
           })
         : await tx.companyRegistration.create({ data: regPayload });
 
+      await syncRegistrationMetadata(tx, savedReg.id, {
+        city: freshCoupon.city || null,
+        cityId: freshCoupon.cityId || null,
+        bdmName: freshCoupon.salesRep?.name || freshCoupon.bdmName || null,
+        salesRepId: freshCoupon.salesRepId || null,
+      });
+
       if (!isRetryOnSameEmail) {
         const liveVersions = await tx.legalDocumentVersion.findMany({
           where: { publishedAt: { not: null } },
@@ -1673,12 +1685,26 @@ export async function createRegistration(req, res, next) {
       await notifyStakeholders({
         registration,
         event: 'LEVEL1_SUBMITTED',
-        subject: `Company registration submitted: ${registration.companyName}`,
-        message: `${registration.fullName} (${registration.designation}) has submitted a company registration for ${registration.companyName}. It is now pending Finance review.`,
+        subject: `Action Required: Finance Payment & Workspace Activation for ${registration.companyName}`,
+        message: `${registration.fullName} (${registration.designation}) completed organization registration for ${registration.companyName}. Please complete payment and activate the workspace using your secure Finance link.`,
         actionRole: 'FINANCE',
         actionUrl: `${env.frontendOrigin}/finance/registrations/${rawFinanceToken}`,
       }).catch(() => {});
+    } else {
+      // Scenario B: Finance Not Required — send secure payment/activation link to authorized CMD email
+      await sendRegistrationPaymentEmail({
+        registration,
+        rawToken: rawFinanceToken,
+        ttlDays: actionTokenTtlDays,
+      }).catch(() => {});
     }
+
+    const tokenExpiresAt = new Date(Date.now() + actionTokenTtlDays * 24 * 60 * 60 * 1000);
+    const scenario = isChequeMode
+      ? 'CHEQUE'
+      : !data.financeNotRequired
+        ? 'FINANCE_HANDOFF'
+        : 'DIRECT_PAYMENT';
 
     res.status(isRetryOnSameEmail ? 200 : 201).json({
       id: registration.id,
@@ -1686,9 +1712,12 @@ export async function createRegistration(req, res, next) {
       paymentStatus: registration.paymentStatus,
       paymentMethod: registration.paymentMethod,
       paymentReference: registration.paymentReference,
-      directPayment: Boolean(data.financeNotRequired || data.paymentMode === 'ONLINE'),
+      scenario,
+      directPayment: Boolean(data.financeNotRequired && !isChequeMode),
       paymentToken: rawFinanceToken,
       paymentUrl: `/finance/registrations/${rawFinanceToken}`,
+      tokenExpiresAt,
+      recipientEmail: !data.financeNotRequired && registration.financeEmail ? registration.financeEmail : registration.email,
     });
   } catch (err) {
     if (err?.code === 'P2002') {
@@ -1772,6 +1801,80 @@ export async function uploadChequeProof(req, res, next) {
     if (err?.statusCode) {
       return res.status(err.statusCode).json({ error: err.message, ...(err.field ? { field: err.field } : {}) });
     }
+    next(err);
+  }
+}
+
+// ─── POST /api/public/mou/registrations/:id/resend-payment-link ─────────────
+export async function resendRegistrationPaymentLink(req, res, next) {
+  try {
+    const registrationId = String(req.params?.id || '').trim();
+    if (!registrationId) {
+      return res.status(400).json({ error: 'Registration ID is required.' });
+    }
+    const parsed = resendPaymentLinkSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Validation failed', details: parsed.error.issues });
+    }
+    const { draftToken, email } = parsed.data;
+    if (!draftToken && !email) {
+      return res.status(400).json({ error: 'Verification email or draft session token is required to resend link.' });
+    }
+
+    const registration = await prisma.companyRegistration.findUnique({
+      where: { id: registrationId },
+    });
+    if (!registration) {
+      return res.status(404).json({ error: 'Registration not found.' });
+    }
+
+    if (registration.status === 'ACTIVE' || registration.paymentStatus === 'PAID') {
+      return res.status(409).json({
+        error: 'This workspace is already active and payment has already been completed.',
+        code: 'ALREADY_PAID',
+      });
+    }
+
+    let authorized = false;
+    let matchedDraft = false;
+    if (email) {
+      const cleanEmail = email.trim().toLowerCase();
+      if (
+        (registration.email && registration.email.toLowerCase() === cleanEmail) ||
+        (registration.financeEmail && registration.financeEmail.toLowerCase() === cleanEmail)
+      ) {
+        authorized = true;
+      }
+    }
+    if (draftToken) {
+      const matchingDraft = await prisma.registrationDraft.findFirst({
+        where: { draftToken, registrationId: registration.id },
+        select: { id: true },
+      });
+      if (matchingDraft) {
+        authorized = true;
+        matchedDraft = true;
+      }
+    }
+    if (!authorized) {
+      return res.status(403).json({ error: 'You are not authorized to resend the payment link for this registration.' });
+    }
+
+    const result = await reissueAndSendPaymentLink(registration);
+    return res.json({
+      sent: result.mail.status !== 'FAILED',
+      recipientMasked: result.recipientMasked,
+      recipientRole: result.recipientRole,
+      expiresAt: result.expiresAt,
+      ...(matchedDraft && registration.financeNotRequired
+        ? {
+            paymentToken: result.rawToken,
+            paymentUrl: `/finance/registrations/${result.rawToken}`,
+          }
+        : {}),
+      message: `A fresh payment and activation link has been emailed to ${result.recipientMasked}.`,
+    });
+  } catch (err) {
     next(err);
   }
 }

@@ -170,6 +170,7 @@ export async function list(req, res, next) {
 
       return {
         ...c,
+        bdmName: c.salesRep?.name || c.bdmName || null,
         computedStatus,
       };
     });
@@ -190,10 +191,19 @@ export async function create(req, res, next) {
     const isSales = req.user?.role === 'PLATFORM_SALES';
 
     // 1. Authenticated BDM attribution:
-    // If user is PLATFORM_SALES, derive BDM identity strictly from session
+    // If user is PLATFORM_SALES, derive BDM identity strictly from session / DB
+    let actorName = req.user?.name || null;
+    if (!actorName && req.user?.id) {
+      const actor = await prisma.tenantUser.findUnique({
+        where: { id: req.user.id },
+        select: { name: true },
+      });
+      actorName = actor?.name || null;
+    }
+
     if (isSales) {
       data.salesRepId = req.user.id;
-      data.bdmName = req.user.name || 'Sales Representative';
+      data.bdmName = actorName || 'Sales Representative';
     } else if (data.salesRepId) {
       const rep = await prisma.tenantUser.findUnique({
         where: { id: data.salesRepId },
@@ -207,9 +217,9 @@ export async function create(req, res, next) {
       }
       data.bdmName = rep.name;
     } else if (data.salesRepId === null) {
-      data.bdmName = null;
-    } else if (!data.salesRepId && req.user?.name) {
-      data.bdmName = req.user.name;
+      data.bdmName = data.bdmName?.trim() || actorName || null;
+    } else if (!data.salesRepId) {
+      data.bdmName = data.bdmName?.trim() || actorName || null;
     }
 
     // 2. Company Offer Automatic Calculations:
@@ -229,6 +239,16 @@ export async function create(req, res, next) {
           return res.status(400).json({ error: 'Selected city is invalid or inactive', code: 'INVALID_CITY' });
         }
         data.city = c.name;
+      } else if (data.city && String(data.city).trim()) {
+        const matchedCity = await prisma.cityMaster.findFirst({
+          where: { name: { equals: String(data.city).trim(), mode: 'insensitive' }, isActive: true },
+        });
+        if (matchedCity) {
+          data.cityId = matchedCity.id;
+          data.city = matchedCity.name;
+        } else {
+          data.city = String(data.city).trim();
+        }
       }
 
       if (data.subscriptionDurationId) {
@@ -523,6 +543,16 @@ export async function update(req, res, next) {
           return res.status(400).json({ error: 'Selected city is invalid or inactive', code: 'INVALID_CITY' });
         }
         data.city = c.name;
+      } else if (data.city && String(data.city).trim()) {
+        const matchedCity = await prisma.cityMaster.findFirst({
+          where: { name: { equals: String(data.city).trim(), mode: 'insensitive' }, isActive: true },
+        });
+        if (matchedCity) {
+          data.cityId = matchedCity.id;
+          data.city = matchedCity.name;
+        } else {
+          data.city = String(data.city).trim();
+        }
       }
 
       if (data.subscriptionDurationId) {
