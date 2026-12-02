@@ -90,6 +90,7 @@ export const saveDraftSchema = z.object({
   couponCode: z.string().trim().optional().nullable(),
   gstEnabled: z.coerce.boolean().optional().default(true),
   gstin: z.string().trim().optional().nullable().or(z.literal('')),
+  gstAddress: z.string().trim().max(500).optional().nullable().or(z.literal('')),
   paymentMethod: z.string().trim().optional().nullable(),
 });
 
@@ -187,6 +188,7 @@ export const registrationSchema = z
       .refine((val) => validateGstin(val).valid, {
         message: 'Invalid 15-character GSTIN format (e.g. 27ABCDE1234F1Z5)',
       }),
+    gstAddress: z.string().trim().max(500).optional().nullable().or(z.literal('')),
     couponCode: z.string().trim().min(1, 'A valid coupon code is required before workspace activation'),
     promoCode: z.string().trim().optional().nullable(),
     logoUrl: z.string().trim().max(1000).optional().nullable().or(z.literal('')),

@@ -27,7 +27,11 @@ export async function runSubscriptionLifecycleCheck() {
         endsAt: { not: null },
       },
       include: {
-        tenant: true,
+        tenant: {
+          include: {
+            registration: { select: { gstin: true, gstAddress: true, email: true } },
+          },
+        },
         package: true,
       },
     });
@@ -73,7 +77,9 @@ export async function runSubscriptionLifecycleCheck() {
               subscriptionId: sub.id,
               state: 'DRAFT',
               billToName: sub.tenant.companyName,
-              billToEmail: sub.tenant.domainName ? `billing@${sub.tenant.domainName}` : 'admin@karyam.io',
+              billToGstin: sub.tenant.registration?.gstin || null,
+              billToAddress: sub.tenant.gstAddress || sub.tenant.registration?.gstAddress || null,
+              billToEmail: sub.tenant.registration?.email || (sub.tenant.domainName ? `billing@${sub.tenant.domainName}` : 'admin@karyam.io'),
               quantity,
               unitPrice,
               subtotalAmount: subtotal,

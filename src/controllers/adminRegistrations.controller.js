@@ -99,7 +99,7 @@ export async function getRegistration(req, res, next) {
         companyName: true, companyType: true, domainName: true, tenantCode: true,
         fullName: true, designation: true, email: true,
         financeEmail: true, hrEmail: true, acceptedTermsAt: true,
-        gstin: true, licenseQuantity: true, unitPrice: true,
+        gstin: true, gstAddress: true, licenseQuantity: true, unitPrice: true,
         discountAmount: true, subtotalAmount: true,
         gstRate: true, gstAmount: true, totalAmount: true,
         paymentMethod: true, paymentReference: true,

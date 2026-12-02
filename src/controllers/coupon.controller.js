@@ -337,6 +337,7 @@ export async function create(req, res, next) {
       data.industryId = null;
       data.city = null;
       data.cityId = null;
+      data.gstAddress = null;
       data.subscriptionYears = null;
       data.subscriptionDurationId = null;
       data.promoMonths = 0;
@@ -505,6 +506,7 @@ export async function update(req, res, next) {
       delete data.totalLicenses;
       delete data.subscriptionYears;
       delete data.subscriptionDurationId;
+      data.gstAddress = null;
       data.usageLimit = null; // Unlimited redemption
     } else {
       if (data.industryId) {

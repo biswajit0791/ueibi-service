@@ -159,6 +159,7 @@ export async function getFinanceSummary(req, res, next) {
       additionalLicenses: registration.additionalLicenses || 0,
       licenseQuantity,
       gstin: registration.gstin || null,
+      gstAddress: registration.gstAddress || registration.coupon?.gstAddress || null,
       couponCode: registration.coupon?.code || null,
       couponDiscount: discountAmount,
       subtotal,

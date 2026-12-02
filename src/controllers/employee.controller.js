@@ -1298,6 +1298,8 @@ export async function payAndAddLicenses(req, res, next) {
         licenseLimit: true,
         planEndsAt: true,
         createdAt: true,
+        gstAddress: true,
+        registration: { select: { gstin: true, gstAddress: true } },
         subscriptions: {
           where: { state: 'ACTIVE' },
           orderBy: { startsAt: 'desc' },
@@ -1439,6 +1441,8 @@ export async function payAndAddLicenses(req, res, next) {
           tenantId,
           state: 'PAID',
           billToName: tenant.companyName || 'Corporate Client',
+          billToGstin: tenant.registration?.gstin || null,
+          billToAddress: tenant.gstAddress || tenant.registration?.gstAddress || null,
           billToEmail: req.user.email,
           issuedAt: now,
           dueAt: now,
@@ -3200,6 +3204,7 @@ export async function renewTenantSubscription(req, res, next) {
     const tenant = await prisma.tenant.findUnique({
       where: { id: tenantId },
       include: {
+        registration: { select: { gstin: true, gstAddress: true, email: true } },
         subscriptions: {
           where: { state: 'ACTIVE' },
           orderBy: { startsAt: 'desc' },
@@ -3283,6 +3288,8 @@ export async function renewTenantSubscription(req, res, next) {
           subscriptionId: renewedSub.id,
           state: isFullyCovered ? 'PAID' : 'ISSUED',
           billToName: tenant.companyName || 'Corporate Client',
+          billToGstin: tenant.registration?.gstin || null,
+          billToAddress: tenant.gstAddress || tenant.registration?.gstAddress || null,
           billToEmail: req.user.email,
           issuedAt: now,
           dueAt: now,

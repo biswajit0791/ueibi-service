@@ -162,6 +162,7 @@ export async function activateTenantFromRegistration({
           registrationId: registration.id,
           status: 'ACTIVE',
           logoUrl: registration.logoUrl || null,
+          gstAddress: registration.gstAddress || registration.coupon?.gstAddress || null,
         },
       });
 
@@ -216,6 +217,7 @@ export async function activateTenantFromRegistration({
           state: 'PAID',
           billToName: registration.companyName,
           billToGstin: registration.gstin || null,
+          billToAddress: registration.gstAddress || registration.coupon?.gstAddress || null,
           billToEmail: registration.email,
           issuedAt: startsAt,
           currency: 'INR',
