@@ -41,6 +41,62 @@ import { recordPlatformAction, PLATFORM_ACTIONS } from '../services/platformAudi
 import { renderInvoiceTemplate } from '../services/invoiceTemplate.service.js';
 import { defaultTemplateVersion } from './invoiceTemplate.controller.js';
 import { sanitizeLegalHtml } from '../lib/sanitizeHtml.js';
+import {
+  resolveBillingMetadata,
+  getTenantExtraMetadataMap,
+  getRegistrationExtraMetadataMap,
+} from '../lib/companyBillingMetadata.js';
+
+/** Resolves missing city / bdmName / billToAddress from linked coupon, registration, subscription, or tenant. */
+async function hydrateInvoiceMetadata(invoices) {
+  const list = Array.isArray(invoices) ? invoices : [invoices];
+  if (list.length === 0) return list;
+
+  const couponIds = [...new Set(list.map((inv) => inv.couponId).filter(Boolean))];
+  const tenantIds = [...new Set(list.map((inv) => inv.tenantId).filter(Boolean))];
+  const regIds = [...new Set([
+    ...list.map((inv) => inv.registrationId),
+    ...list.map((inv) => inv.tenant?.registration?.id),
+  ].filter(Boolean))];
+
+  const [coupons, tenantMetaMap, regMetaMap] = await Promise.all([
+    couponIds.length > 0
+      ? prisma.coupon.findMany({
+          where: { id: { in: couponIds } },
+          select: {
+            id: true, code: true, city: true, bdmName: true, gstAddress: true,
+            salesRep: { select: { id: true, name: true } },
+            cityRef: { select: { id: true, name: true } },
+          },
+        })
+      : [],
+    getTenantExtraMetadataMap(tenantIds),
+    getRegistrationExtraMetadataMap(regIds),
+  ]);
+
+  const couponById = Object.fromEntries(coupons.map((c) => [c.id, c]));
+
+  return list.map((inv) => {
+    const redemptionCoupon = inv.redemptions?.[0]?.coupon || null;
+    const directCoupon = (inv.couponId ? couponById[inv.couponId] : null) || redemptionCoupon;
+    const reg = inv.tenant?.registration || null;
+    const resolved = resolveBillingMetadata({
+      coupon: directCoupon,
+      registration: reg,
+      registrationMeta: reg?.id ? regMetaMap[reg.id] : (inv.registrationId ? regMetaMap[inv.registrationId] : null),
+      subscription: inv.subscription || null,
+      tenant: inv.tenant || null,
+      tenantMeta: inv.tenantId ? tenantMetaMap[inv.tenantId] : null,
+    });
+
+    return {
+      ...inv,
+      city: inv.city || resolved.city || null,
+      bdmName: inv.bdmName || resolved.bdmName || null,
+      billToAddress: inv.billToAddress || resolved.gstAddress || null,
+    };
+  });
+}
 
 /** Decimal columns are Prisma Decimals; the API speaks plain numbers. */
 const money = (inv) => {
@@ -79,14 +135,38 @@ const INVOICE_LIST_SELECT = {
   currency: true, quantity: true, totalAmount: true,
   amountPaid: true, amountRefunded: true,
   unitPrice: true, subtotalAmount: true, discountAmount: true,
-  gstRate: true, gstAmount: true, couponCode: true,
+  gstRate: true, gstAmount: true, couponId: true, couponCode: true,
   paidDurationMonths: true, freeDurationMonths: true, totalDurationMonths: true,
   city: true, bdmName: true, paymentDate: true,
-  tenantId: true,
+  tenantId: true, registrationId: true,
   tenant: {
     select: {
-      id: true, companyName: true, tenantCode: true,
-      registration: { select: { paymentMethod: true, paymentVerifiedAt: true } },
+      id: true, companyName: true, tenantCode: true, gstAddress: true,
+      registration: {
+        select: {
+          id: true, paymentMethod: true, paymentVerifiedAt: true, gstAddress: true, gstin: true,
+          coupon: {
+            select: {
+              id: true, code: true, city: true, bdmName: true, gstAddress: true,
+              salesRep: { select: { id: true, name: true } },
+            },
+          },
+        },
+      },
+    },
+  },
+  subscription: {
+    select: { id: true, salesRep: { select: { id: true, name: true } } },
+  },
+  redemptions: {
+    take: 1,
+    select: {
+      coupon: {
+        select: {
+          id: true, code: true, city: true, bdmName: true, gstAddress: true,
+          salesRep: { select: { id: true, name: true } },
+        },
+      },
     },
   },
   payments: {
@@ -201,6 +281,7 @@ export async function listInvoices(req, res, next) {
           { invoiceNumber: { contains: q, mode: 'insensitive' } },
           { billToName: { contains: q, mode: 'insensitive' } },
           { billToGstin: { contains: q, mode: 'insensitive' } },
+          { billToAddress: { contains: q, mode: 'insensitive' } },
           { tenant: { companyName: { contains: q, mode: 'insensitive' } } },
           { city: { contains: q, mode: 'insensitive' } },
           { bdmName: { contains: q, mode: 'insensitive' } },
@@ -315,8 +396,10 @@ export async function listInvoices(req, res, next) {
     const collected = round2(num(agg._sum.amountPaid));
     const refunded = round2(num(agg._sum.amountRefunded));
 
+    const hydratedRows = await hydrateInvoiceMetadata(rows);
+
     res.json({
-      items: rows.map(money),
+      items: hydratedRows.map(money),
       summary: {
         invoiced,
         collected,
@@ -348,15 +431,46 @@ export async function getInvoice(req, res, next) {
     const invoice = await prisma.invoice.findUnique({
       where: { id: parsed.data.id },
       include: {
-        tenant: { select: { id: true, companyName: true, tenantCode: true, domainName: true } },
+        tenant: {
+          select: {
+            id: true, companyName: true, tenantCode: true, domainName: true, gstAddress: true,
+            registration: {
+              select: {
+                id: true, gstAddress: true, gstin: true, paymentMethod: true, paymentVerifiedAt: true,
+                coupon: {
+                  select: {
+                    id: true, code: true, city: true, bdmName: true, gstAddress: true,
+                    salesRep: { select: { id: true, name: true } },
+                  },
+                },
+              },
+            },
+          },
+        },
         subscription: {
-          select: { id: true, packageName: true, seatCount: true, startsAt: true, endsAt: true, state: true },
+          select: {
+            id: true, packageName: true, seatCount: true, startsAt: true, endsAt: true, state: true,
+            paidDurationMonths: true, freeDurationMonths: true, totalDurationMonths: true,
+            salesRep: { select: { id: true, name: true } },
+          },
+        },
+        redemptions: {
+          take: 1,
+          select: {
+            coupon: {
+              select: {
+                id: true, code: true, city: true, bdmName: true, gstAddress: true,
+                salesRep: { select: { id: true, name: true } },
+              },
+            },
+          },
         },
         payments: { orderBy: { receivedAt: 'desc' } },
         refunds: { orderBy: { refundedAt: 'desc' } },
       },
     });
     if (!invoice) return res.status(404).json({ error: 'Invoice not found' });
+    const [hydratedInvoice] = await hydrateInvoiceMetadata([invoice]);
 
     // Whoever recorded each payment, by id — not a relation, so the record
     // outlives the operator's account.
@@ -390,7 +504,7 @@ export async function getInvoice(req, res, next) {
 
     let rendered = null;
     if (templateVersion) {
-      const out = renderInvoiceTemplate(templateVersion.bodyHtml, invoice);
+      const out = renderInvoiceTemplate(templateVersion.bodyHtml, hydratedInvoice);
       rendered = {
         // Sanitised again after rendering: the template was cleaned on write,
         // but the values substituted into it come from company-entered data.
@@ -411,8 +525,8 @@ export async function getInvoice(req, res, next) {
     }
 
     res.json({
-      invoice: money(invoice),
-      balances: invoiceBalances(invoice),
+      invoice: money(hydratedInvoice),
+      balances: invoiceBalances(hydratedInvoice),
       payments: invoice.payments.map(withOperator),
       refunds: invoice.refunds.map(withOperator),
       issuer: {
@@ -445,7 +559,17 @@ export async function createInvoice(req, res, next) {
       where: { id: tenantId },
       select: {
         id: true, companyName: true, isPlatform: true, gstAddress: true,
-        registration: { select: { gstin: true, gstAddress: true, email: true } },
+        registration: {
+          select: {
+            id: true, gstin: true, gstAddress: true, email: true,
+            coupon: {
+              select: {
+                id: true, code: true, city: true, bdmName: true, gstAddress: true,
+                salesRep: { select: { id: true, name: true } },
+              },
+            },
+          },
+        },
         users: {
           where: { role: { in: ['SUPER_ADMIN', 'ADMIN'] }, isDeleted: false, status: 'ACTIVE' },
           select: { email: true },
@@ -463,19 +587,27 @@ export async function createInvoice(req, res, next) {
 
     let coupon = null;
     if (couponCode) {
-      coupon = await prisma.coupon.findUnique({ where: { code: couponCode.toUpperCase() } });
+      coupon = await prisma.coupon.findUnique({
+        where: { code: couponCode.toUpperCase() },
+        include: {
+          salesRep: { select: { id: true, name: true } },
+          cityRef: { select: { id: true, name: true } },
+        },
+      });
       const problem = couponValidationError(coupon);
       if (problem) return res.status(400).json({ error: problem, code: 'COUPON_INVALID' });
     }
 
+    let selectedSub = null;
     if (subscriptionId) {
-      const sub = await prisma.subscription.findUnique({
-        where: { id: subscriptionId }, select: { tenantId: true },
+      selectedSub = await prisma.subscription.findUnique({
+        where: { id: subscriptionId },
+        select: { tenantId: true, salesRepId: true, salesRep: { select: { id: true, name: true } } },
       });
-      if (!sub) return res.status(404).json({ error: 'Subscription not found' });
+      if (!selectedSub) return res.status(404).json({ error: 'Subscription not found' });
       // An invoice billed to one company for another company's term would be
       // both wrong and very hard to spot later.
-      if (sub.tenantId !== tenantId) {
+      if (selectedSub.tenantId !== tenantId) {
         return res.status(400).json({ error: 'That subscription belongs to a different company' });
       }
     }
@@ -497,15 +629,31 @@ export async function createInvoice(req, res, next) {
       });
     }
 
+    const [tenantMetaMap, regMetaMap] = await Promise.all([
+      getTenantExtraMetadataMap([tenant.id]),
+      getRegistrationExtraMetadataMap(tenant.registration?.id ? [tenant.registration.id] : []),
+    ]);
+    const invoiceMeta = resolveBillingMetadata({
+      coupon,
+      registration: tenant.registration || null,
+      registrationMeta: tenant.registration?.id ? regMetaMap[tenant.registration.id] : null,
+      subscription: selectedSub,
+      tenant,
+      tenantMeta: tenantMetaMap[tenant.id] || null,
+    });
+
     const invoice = await prisma.invoice.create({
       data: {
         tenantId,
         subscriptionId: subscriptionId || null,
+        registrationId: tenant.registration?.id || null,
         state: 'DRAFT',
         billToName: tenant.companyName,
         billToGstin: tenant.registration?.gstin || null,
-        billToAddress: tenant.gstAddress || tenant.registration?.gstAddress || null,
+        billToAddress: invoiceMeta.gstAddress,
         billToEmail,
+        city: invoiceMeta.city,
+        bdmName: invoiceMeta.bdmName,
         dueAt: dueAt || null,
         notes: notes || null,
         ...priced,
@@ -522,7 +670,7 @@ export async function createInvoice(req, res, next) {
       afterValue: { total: String(priced.totalAmount), quantity, state: 'DRAFT' },
     }).catch((err) => console.warn('[Invoice] audit write failed:', err.message));
 
-    res.status(201).json({ invoice: money(invoice) });
+    res.status(201).json({ invoice: money((await hydrateInvoiceMetadata([invoice]))[0]) });
   } catch (err) {
     next(err);
   }

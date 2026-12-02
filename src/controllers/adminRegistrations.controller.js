@@ -116,7 +116,8 @@ export async function getRegistration(req, res, next) {
         coupon: {
           select: {
             id: true, code: true, discountType: true, discountValue: true,
-            bdmName: true, active: true, expiresAt: true,
+            bdmName: true, city: true, gstAddress: true, active: true, expiresAt: true,
+            salesRep: { select: { id: true, name: true } },
           },
         },
       },

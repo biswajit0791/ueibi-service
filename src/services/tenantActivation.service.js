@@ -12,6 +12,11 @@ import { issuePasswordResetLink } from './passwordReset.service.js';
 import { notifyStakeholders } from '../lib/notify.js';
 import { sendMail } from '../lib/mailer.js';
 import { renderHrActivatedEmail } from '../lib/emailTemplates.js';
+import {
+  resolveBillingMetadata,
+  syncTenantMetadata,
+  getRegistrationExtraMetadataMap,
+} from '../lib/companyBillingMetadata.js';
 
 /**
  * Commits single coupon redemption with optimistic concurrency and audit tracking.
@@ -80,12 +85,26 @@ export async function activateTenantFromRegistration({
 }) {
   const registration = await prisma.companyRegistration.findUnique({
     where: { id: registrationId },
-    include: { coupon: true },
+    include: {
+      coupon: {
+        include: {
+          salesRep: { select: { id: true, name: true } },
+          cityRef: { select: { id: true, name: true } },
+        },
+      },
+    },
   });
 
   if (!registration) {
     throw new Error(`Registration ${registrationId} not found`);
   }
+
+  const regMetaMap = await getRegistrationExtraMetadataMap([registration.id]);
+  const billingMeta = resolveBillingMetadata({
+    registration,
+    registrationMeta: regMetaMap[registration.id] || null,
+    coupon: registration.coupon,
+  });
 
   // Idempotency: If tenant already exists, return existing without duplication
   const existingTenant = await prisma.tenant.findFirst({
@@ -162,9 +181,10 @@ export async function activateTenantFromRegistration({
           registrationId: registration.id,
           status: 'ACTIVE',
           logoUrl: registration.logoUrl || null,
-          gstAddress: registration.gstAddress || registration.coupon?.gstAddress || null,
+          gstAddress: billingMeta.gstAddress,
         },
       });
+      await syncTenantMetadata(tx, createdTenant.id, billingMeta);
 
       // 2b. Initialize TenantSettings with registration company logo
       await tx.tenantSettings.create({
@@ -217,8 +237,11 @@ export async function activateTenantFromRegistration({
           state: 'PAID',
           billToName: registration.companyName,
           billToGstin: registration.gstin || null,
-          billToAddress: registration.gstAddress || registration.coupon?.gstAddress || null,
+          billToAddress: billingMeta.gstAddress,
           billToEmail: registration.email,
+          city: billingMeta.city,
+          bdmName: billingMeta.bdmName,
+          paymentDate: startsAt,
           issuedAt: startsAt,
           currency: 'INR',
           quantity: licenseLimit,

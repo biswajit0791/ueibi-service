@@ -69,6 +69,10 @@ model Tenant {
   licenseLimit         Int                      @default(0)
   creditBalance        Decimal                  @default(0.00) @db.Decimal(10, 2)
   logoUrl              String?
+  city                 String?
+  cityId               String?
+  bdmName              String?
+  salesRepId           String?
   gstAddress           String?                  @db.Text
   // True only for the single internal tenant that houses PLATFORM_OWNER users.
   // Never set on a customer company.
@@ -708,6 +712,10 @@ model CompanyRegistration {
   gstEnabled        Boolean        @default(true)
   gstin             String?
   gstAddress        String?        @db.Text
+  city              String?
+  cityId            String?
+  bdmName           String?
+  salesRepId        String?
   licenseQuantity   Int?
   unitPrice         Decimal?       @db.Decimal(10, 2)
   couponId          String?

@@ -20,6 +20,11 @@ import { generateRawToken, hashToken } from '../lib/tokens.js';
 import { sendMail } from '../lib/mailer.js';
 import { renderPasswordResetEmail, renderEmailWrapper } from '../lib/emailTemplates.js';
 import {
+  resolveBillingMetadata,
+  getTenantExtraMetadataMap,
+  getRegistrationExtraMetadataMap,
+} from '../lib/companyBillingMetadata.js';
+import {
   platformTenantQuerySchema,
   tenantIdParamSchema,
   suspendTenantSchema,
@@ -286,6 +291,13 @@ export async function listPlatformTenants(req, res, next) {
               id: true,
               companyType: true,
               status: true,
+              gstAddress: true,
+              coupon: {
+                select: {
+                  id: true, code: true, city: true, bdmName: true, gstAddress: true,
+                  salesRep: { select: { id: true, name: true } },
+                },
+              },
               licenseQuantity: true,
               totalAmount: true,
               paymentMethod: true,
@@ -360,14 +372,29 @@ export async function listPlatformTenants(req, res, next) {
       }),
     ]);
 
+    const [tenantMetaMap, regMetaMap] = await Promise.all([
+      getTenantExtraMetadataMap(tenants.map((t) => t.id)),
+      getRegistrationExtraMetadataMap(tenants.map((t) => t.registration?.id)),
+    ]);
+
     res.json({
       items: tenants.map((t) => {
         const billing = resolveTenantBillingDetails(t);
+        const meta = resolveBillingMetadata({
+          registration: t.registration || null,
+          registrationMeta: t.registration?.id ? regMetaMap[t.registration.id] : null,
+          coupon: t.registration?.coupon || null,
+          tenant: t,
+          tenantMeta: tenantMetaMap[t.id] || null,
+        });
         return {
           id: t.id,
           companyName: t.companyName,
           tenantCode: t.tenantCode,
           domainName: t.domainName,
+          city: meta.city,
+          bdmName: meta.bdmName,
+          gstAddress: meta.gstAddress,
           licenseLimit: t.licenseLimit,
           userCount: t._count.users,
           createdAt: t.createdAt,
@@ -565,6 +592,12 @@ export async function getPlatformTenant(req, res, next) {
         registration: {
           select: {
             id: true, companyType: true, status: true, gstin: true, gstAddress: true,
+            coupon: {
+              select: {
+                id: true, code: true, city: true, bdmName: true, gstAddress: true,
+                salesRep: { select: { id: true, name: true } },
+              },
+            },
             licenseQuantity: true, unitPrice: true, subtotalAmount: true,
             discountAmount: true, gstRate: true, gstAmount: true, totalAmount: true,
             paymentMethod: true, paymentReference: true, transactionId: true,
@@ -647,6 +680,17 @@ export async function getPlatformTenant(req, res, next) {
     const reg = tenant.registration;
     const num = (v) => (v == null ? null : Number(v));
     const billing = resolveTenantBillingDetails(tenant);
+    const [tenantMetaMap, regMetaMap] = await Promise.all([
+      getTenantExtraMetadataMap([tenant.id]),
+      getRegistrationExtraMetadataMap(reg?.id ? [reg.id] : []),
+    ]);
+    const meta = resolveBillingMetadata({
+      registration: reg || null,
+      registrationMeta: reg?.id ? regMetaMap[reg.id] : null,
+      coupon: reg?.coupon || null,
+      tenant,
+      tenantMeta: tenantMetaMap[tenant.id] || null,
+    });
 
     res.json({
       tenant: {
@@ -662,7 +706,9 @@ export async function getPlatformTenant(req, res, next) {
         suspendedReason: tenant.suspendedReason,
         companyType: reg?.companyType || null,
         gstin: reg?.gstin || null,
-        gstAddress: tenant.gstAddress || reg?.gstAddress || null,
+        gstAddress: meta.gstAddress,
+        city: meta.city,
+        bdmName: meta.bdmName,
         onboardingStatus: reg?.status || 'ACTIVE',
         activatedAt: reg?.activatedAt || null,
         paymentStatus: billing.paymentStatus,

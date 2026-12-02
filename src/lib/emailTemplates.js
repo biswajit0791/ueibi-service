@@ -532,3 +532,146 @@ export function renderInvitationEmail({ setupUrl, expiresHours = 72, name, compa
   return { html, text };
 }
 
+function escHtml(val) {
+  if (val == null) return '';
+  return String(val)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Payment & Workspace Activation Email Template (Scenario A Finance Handoff & Scenario B Direct CMD Link)
+ */
+export function renderPaymentActivationEmail({
+  registration,
+  actionUrl,
+  expiresDays = 14,
+  recipientRole = 'FINANCE',
+}) {
+  const isFinance = recipientRole === 'FINANCE';
+  const recipientName = isFinance
+    ? registration.financeName || 'Finance Team'
+    : registration.fullName || 'Authorized Representative';
+  const totalPayable = Number(registration.totalAmount || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+  const subtotalAmount = Number(registration.subtotalAmount || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+  const discountAmount = Number(registration.discountAmount || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+  const gstAmount = Number(registration.gstAmount || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+  const seats = Number(registration.licenseQuantity || 10);
+  const totalMonths = Number(registration.totalDurationMonths || (registration.subscriptionYears || 1) * 12);
+  const workspaceHost = registration.subdomain ? `${registration.subdomain}.karyam.app` : registration.domainName;
+
+  const badgeText = isFinance
+    ? 'Finance Review & Payment Required'
+    : 'Complete Payment & Activate Workspace';
+  const heading = isFinance
+    ? `Approve Billing & Complete Payment for ${escHtml(registration.companyName)}`
+    : `Complete Your Karyam Workspace Payment`;
+  const intro = isFinance
+    ? `<strong>${escHtml(registration.fullName)}</strong> (${escHtml(registration.designation || 'CMD')}) has completed organization registration for <strong>${escHtml(registration.companyName)}</strong> and assigned payment &amp; billing activation to your Finance team.`
+    : `Your organization setup for <strong>${escHtml(registration.companyName)}</strong> is saved and verified. Use the secure link below to complete payment and activate your Karyam workspace immediately.`;
+
+  const contentHtml = `
+    <div style="margin-bottom: 24px;">
+      <span style="display: inline-block; background-color: #f3e8ff; color: #6b21a8; font-size: 12px; font-weight: 700; padding: 5px 12px; border-radius: 999px; letter-spacing: 0.3px;">
+        ${badgeText}
+      </span>
+      <h1 style="margin: 14px 0 8px 0; font-size: 22px; font-weight: 800; color: #0f172a; line-height: 1.3;">
+        ${heading}
+      </h1>
+      <p style="margin: 0; font-size: 14px; color: #475569; line-height: 1.6;">
+        Hello ${escHtml(recipientName)},<br/><br/>${intro}
+      </p>
+    </div>
+
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 18px 20px; margin-bottom: 24px;">
+      <tr>
+        <td style="padding: 6px 0; font-size: 13px; color: #64748b; width: 42%;">Organization</td>
+        <td style="padding: 6px 0; font-size: 13px; font-weight: 700; color: #0f172a; text-align: right;">${escHtml(registration.companyName)}</td>
+      </tr>
+      <tr>
+        <td style="padding: 6px 0; font-size: 13px; color: #64748b;">Official Domain</td>
+        <td style="padding: 6px 0; font-size: 13px; font-weight: 600; color: #0f172a; text-align: right;">${escHtml(registration.domainName)}</td>
+      </tr>
+      <tr>
+        <td style="padding: 6px 0; font-size: 13px; color: #64748b;">Workspace Address</td>
+        <td style="padding: 6px 0; font-size: 13px; font-weight: 600; color: #4f46e5; text-align: right;">${escHtml(workspaceHost)}</td>
+      </tr>
+      <tr>
+        <td style="padding: 6px 0; font-size: 13px; color: #64748b;">Authorized Contact</td>
+        <td style="padding: 6px 0; font-size: 13px; font-weight: 600; color: #0f172a; text-align: right;">${escHtml(registration.fullName)} (${escHtml(registration.email)})</td>
+      </tr>
+      <tr>
+        <td style="padding: 6px 0; font-size: 13px; color: #64748b;">Plan &amp; Licenses</td>
+        <td style="padding: 6px 0; font-size: 13px; font-weight: 600; color: #0f172a; text-align: right;">${seats} Licenses &middot; ${totalMonths} Months</td>
+      </tr>
+      ${registration.promoCode ? `
+      <tr>
+        <td style="padding: 6px 0; font-size: 13px; color: #64748b;">Applied Offer Code</td>
+        <td style="padding: 6px 0; font-size: 13px; font-weight: 700; color: #15803d; text-align: right;">${escHtml(registration.promoCode)}</td>
+      </tr>` : ''}
+      <tr>
+        <td style="padding: 6px 0; font-size: 13px; color: #64748b;">Taxable Subtotal</td>
+        <td style="padding: 6px 0; font-size: 13px; font-weight: 600; color: #0f172a; text-align: right;">&#8377; ${subtotalAmount}</td>
+      </tr>
+      ${Number(registration.discountAmount || 0) > 0 ? `
+      <tr>
+        <td style="padding: 6px 0; font-size: 13px; color: #15803d;">Discount Applied</td>
+        <td style="padding: 6px 0; font-size: 13px; font-weight: 600; color: #15803d; text-align: right;">- &#8377; ${discountAmount}</td>
+      </tr>` : ''}
+      <tr>
+        <td style="padding: 6px 0; font-size: 13px; color: #64748b;">GST</td>
+        <td style="padding: 6px 0; font-size: 13px; font-weight: 600; color: #0f172a; text-align: right;">${registration.gstEnabled === false ? 'Excluded (&#8377; 0)' : `&#8377; ${gstAmount}`}</td>
+      </tr>
+      ${registration.gstin ? `
+      <tr>
+        <td style="padding: 6px 0; font-size: 13px; color: #64748b;">GSTIN</td>
+        <td style="padding: 6px 0; font-size: 13px; font-weight: 600; color: #0f172a; text-align: right;">${escHtml(registration.gstin)}</td>
+      </tr>` : ''}
+      <tr>
+        <td style="padding: 12px 0 4px 0; font-size: 15px; font-weight: 800; color: #0f172a; border-top: 1px solid #cbd5e1;">Total Payable</td>
+        <td style="padding: 12px 0 4px 0; font-size: 18px; font-weight: 900; color: #6417ff; text-align: right; border-top: 1px solid #cbd5e1;">&#8377; ${totalPayable}</td>
+      </tr>
+    </table>
+
+    <div style="text-align: center; margin: 28px 0;">
+      <a href="${actionUrl}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background: linear-gradient(135deg, #6417ff 0%, #4f46e5 100%); color: #ffffff; font-size: 15px; font-weight: 700; text-decoration: none; padding: 14px 32px; border-radius: 10px; box-shadow: 0 6px 16px rgba(100, 23, 255, 0.25);">
+        Complete Payment &amp; Activate Workspace &rarr;
+      </a>
+    </div>
+
+    <div style="background-color: #fffbeb; border-left: 4px solid #f59e0b; padding: 12px 16px; border-radius: 6px; margin-bottom: 20px;">
+      <p style="margin: 0; font-size: 13px; color: #92400e; line-height: 1.5;">
+        &#9201;&#65039; This secure payment &amp; activation link is valid for <strong>${expiresDays} days</strong>. Once payment is verified, your workspace activates automatically and this link cannot be reused for duplicate charges.
+      </p>
+    </div>
+
+    <div style="border-top: 1px solid #e2e8f0; padding-top: 16px; margin-top: 20px;">
+      <p style="margin: 0; font-size: 12px; color: #64748b; word-break: break-all;">
+        If the button above does not work, copy and paste this link into your browser:<br/>
+        <a href="${actionUrl}" target="_blank" rel="noopener noreferrer" style="color: #6417ff; text-decoration: underline;">${actionUrl}</a>
+      </p>
+    </div>
+  `;
+
+  const html = renderEmailWrapper({
+    title: `${badgeText} — ${escHtml(registration.companyName)}`,
+    preheader: `Complete payment (${seats} licenses, INR ${totalPayable}) to activate ${registration.companyName} on Karyam.`,
+    contentHtml,
+  });
+
+  const text =
+    `Hello ${recipientName},\n\n` +
+    `${isFinance ? `${registration.fullName} has assigned payment & billing activation for ${registration.companyName} to Finance.` : `Your organization setup for ${registration.companyName} is ready for payment & workspace activation.`}\n\n` +
+    `Organization: ${registration.companyName}\n` +
+    `Domain: ${registration.domainName}\n` +
+    `Plan: ${seats} Licenses / ${totalMonths} Months\n` +
+    `Total Payable: INR ${totalPayable}\n\n` +
+    `Complete payment & activate workspace:\n${actionUrl}\n\n` +
+    `This secure link expires in ${expiresDays} days.\n`;
+
+  return { html, text };
+}
+
