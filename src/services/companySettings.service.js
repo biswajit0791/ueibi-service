@@ -38,6 +38,13 @@ export async function updateCompanySettings(tenantId, {
   financialYearStartMonth,
   financialYearStartDay,
   workingHours,
+  annualReleaseLimit,
+  allowEmployeeLicenseRelease,
+  allowPurchasedLicenseRelease,
+  walletCreditRule,
+  walletCreditPercentage,
+  allowWalletRenewalRedemption,
+  licenseReleasePolicyNotes,
 }) {
   await getCompanySettings(tenantId); // ensure the row exists before updating it
 
@@ -68,6 +75,15 @@ export async function updateCompanySettings(tenantId, {
     ...(financialYearStartDay !== undefined && { financialYearStartDay }),
     ...(workingHours !== undefined && { workingHours: workingHours === null ? Prisma.DbNull : workingHours }),
     ...(effectiveLogoUrl !== undefined && { logoUrl: effectiveLogoUrl }),
+    ...(annualReleaseLimit !== undefined && { annualReleaseLimit }),
+    ...(allowEmployeeLicenseRelease !== undefined && { allowEmployeeLicenseRelease }),
+    ...(allowPurchasedLicenseRelease !== undefined && { allowPurchasedLicenseRelease }),
+    ...(walletCreditRule !== undefined && { walletCreditRule }),
+    ...(walletCreditPercentage !== undefined && { walletCreditPercentage }),
+    ...(allowWalletRenewalRedemption !== undefined && { allowWalletRenewalRedemption }),
+    ...(licenseReleasePolicyNotes !== undefined && {
+      licenseReleasePolicyNotes: licenseReleasePolicyNotes === null ? Prisma.DbNull : licenseReleasePolicyNotes,
+    }),
   };
 
   return prisma.tenantSettings.upsert({

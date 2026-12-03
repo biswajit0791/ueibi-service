@@ -2,6 +2,7 @@ import { prisma } from '../lib/prisma.js';
 import { buildTeamScopeWhere } from '../services/teamScope.service.js';
 import { computeCycleRollup, computeGoalStats } from '../services/reportAggregation.service.js';
 import { ELEVATED_ROLES, hasRole } from '../lib/roles.js';
+import { getLicenseStats, PLATFORM_ONLY_ROLES } from '../services/license.service.js';
 
 /**
  * GET /api/dashboard/super-admin
@@ -59,14 +60,14 @@ export async function getAdminDashboardData(req, res, next) {
 
     const [totalHeadcount, activeCycle, activeUsers] = await Promise.all([
       prisma.tenantUser.count({
-        where: { tenantId, isDeleted: false, status: 'ACTIVE' },
+        where: { tenantId, isDeleted: false, status: 'ACTIVE', role: { notIn: PLATFORM_ONLY_ROLES } },
       }),
       prisma.appraisalCycle.findFirst({
         where: { tenantId, status: 'ACTIVE' },
         include: { parameters: { select: { id: true, name: true, weight: true } } },
       }),
       prisma.tenantUser.findMany({
-        where: { tenantId, isDeleted: false, status: 'ACTIVE' },
+        where: { tenantId, isDeleted: false, status: 'ACTIVE', role: { notIn: PLATFORM_ONLY_ROLES } },
         select: { id: true, name: true, role: true, department: true, designation: true },
         take: 20,
         orderBy: { name: 'asc' },
@@ -105,7 +106,7 @@ export async function getHrDashboardData(req, res, next) {
 
     const [totalEmployees, activeCycle, departmentGroups] = await Promise.all([
       prisma.tenantUser.count({
-        where: { tenantId, isDeleted: false, status: { in: ['ACTIVE', 'INVITED'] } },
+        where: { tenantId, isDeleted: false, status: { in: ['ACTIVE', 'INVITED'] }, role: { notIn: PLATFORM_ONLY_ROLES } },
       }),
       prisma.appraisalCycle.findFirst({
         where: { tenantId, status: 'ACTIVE' },
@@ -160,19 +161,18 @@ export async function getFinanceDashboardData(req, res, next) {
   try {
     const tenantId = req.tenantId;
 
-    const [tenant, activeSeats] = await Promise.all([
+    const [tenant, licenseStats] = await Promise.all([
       prisma.tenant.findUnique({
         where: { id: tenantId },
-        select: { companyName: true, licenseLimit: true },
+        select: { companyName: true },
       }),
-      prisma.tenantUser.count({
-        where: { tenantId, isDeleted: false, status: 'ACTIVE' },
-      }),
+      getLicenseStats(tenantId),
     ]);
 
-    const licenseLimit = tenant?.licenseLimit || 50;
+    const licenseLimit = licenseStats.totalCapacity ?? 0;
+    const activeSeats = licenseStats.activeEmployees ?? 0;
     const utilizationRate = licenseLimit > 0 ? Math.round((activeSeats / licenseLimit) * 100) : 0;
-    const seatsRemaining = Math.max(0, licenseLimit - activeSeats);
+    const seatsRemaining = licenseStats.availableLicenses ?? Math.max(0, licenseLimit - activeSeats);
 
     res.json({
       dashboard: 'FINANCE',
@@ -182,6 +182,7 @@ export async function getFinanceDashboardData(req, res, next) {
       activeSeats,
       seatsRemaining,
       utilizationRate,
+      licenseStats,
     });
   } catch (err) {
     next(err);

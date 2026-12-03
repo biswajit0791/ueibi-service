@@ -30,6 +30,13 @@ function presentSettings(settings, tenant) {
     workingHours: settings.workingHours || DEFAULT_WORK_SCHEDULE,
     financialYearStartMonth: settings.financialYearStartMonth || 4,
     financialYearStartDay: settings.financialYearStartDay || 1,
+    annualReleaseLimit: settings.annualReleaseLimit ?? 10,
+    allowEmployeeLicenseRelease: settings.allowEmployeeLicenseRelease ?? true,
+    allowPurchasedLicenseRelease: settings.allowPurchasedLicenseRelease ?? true,
+    walletCreditRule: settings.walletCreditRule || 'PRO_RATA_REMAINING_MONTHS',
+    walletCreditPercentage: Number(settings.walletCreditPercentage ?? 100),
+    allowWalletRenewalRedemption: settings.allowWalletRenewalRedemption ?? true,
+    licenseReleasePolicyNotes: Array.isArray(settings.licenseReleasePolicyNotes) ? settings.licenseReleasePolicyNotes : null,
     currentFinancialYear: {
       label: fy.label,
       startDate: fy.startDateStr,
@@ -89,6 +96,13 @@ export async function patchSettings(req, res, next) {
       financialYearStartMonth,
       financialYearStartDay,
       workingHours,
+      annualReleaseLimit,
+      allowEmployeeLicenseRelease,
+      allowPurchasedLicenseRelease,
+      walletCreditRule,
+      walletCreditPercentage,
+      allowWalletRenewalRedemption,
+      licenseReleasePolicyNotes,
     } = parsed.data;
 
     if ((theme !== undefined || logoUrl !== undefined) && !THEME_EDITOR_ROLES.includes(String(req.user?.role || '').toUpperCase())) {
@@ -108,6 +122,13 @@ export async function patchSettings(req, res, next) {
       financialYearStartDay,
       workingHours,
       logoUrl,
+      annualReleaseLimit,
+      allowEmployeeLicenseRelease,
+      allowPurchasedLicenseRelease,
+      walletCreditRule,
+      walletCreditPercentage,
+      allowWalletRenewalRedemption,
+      licenseReleasePolicyNotes,
       theme: theme === undefined || theme === null
         ? theme
         : { ...theme, updatedBy: { id: req.user.id, name: req.user.name || req.user.email }, updatedAt: new Date().toISOString() },

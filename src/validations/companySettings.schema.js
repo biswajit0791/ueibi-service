@@ -108,6 +108,13 @@ export const updateCompanySettingsSchema = z.object({
   logoUrl: z.string().trim().max(1000).nullable().optional(),
   financialYearStartMonth: z.number().int().min(1).max(12).optional(),
   financialYearStartDay: z.number().int().min(1).max(31).optional(),
+  annualReleaseLimit: z.coerce.number().int().min(0).max(1000).optional(),
+  allowEmployeeLicenseRelease: z.boolean().optional(),
+  allowPurchasedLicenseRelease: z.boolean().optional(),
+  walletCreditRule: z.enum(['PRO_RATA_REMAINING_MONTHS', 'PERCENTAGE_OF_REMAINING', 'NONE']).optional(),
+  walletCreditPercentage: z.coerce.number().min(0).max(100).optional(),
+  allowWalletRenewalRedemption: z.boolean().optional(),
+  licenseReleasePolicyNotes: z.array(z.string().trim().min(1).max(300)).max(10).nullable().optional(),
 }).refine((data) => Object.keys(data).length > 0, {
   message: 'At least one field must be provided',
 });

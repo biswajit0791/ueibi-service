@@ -145,6 +145,7 @@ model Tenant {
   followers            Follower[]
   reviewConcerns       ReviewConcern[]
   walletTransactions   WalletTransaction[]
+  licenseReleases      LicenseRelease[]
   platformTickets      PlatformTicket[]
   salesLeads           SalesLead[]
   exitDocDispatches    ExitDocumentDispatch[]
@@ -523,6 +524,11 @@ model TenantUser {
   blockedReason        String?
   blockedBy            String?
   passwordChangedAt    DateTime?
+  inviteSentAt         DateTime?
+  inviteResentCount    Int                      @default(0)
+  activatedAt          DateTime?
+  licenseReleasesTarget    LicenseRelease[]     @relation("LicenseReleaseEmployee")
+  licenseReleasesPerformed LicenseRelease[]     @relation("LicenseReleasePerformer")
   sessions             UserSession[]            @relation("UserSessions")
   loginHistories       LoginHistory[]           @relation("UserLoginHistories")
 
@@ -1763,6 +1769,15 @@ model TenantSettings {
   /// Financial Year start configuration (default: 4 for April, 1 for 1st)
   financialYearStartMonth Int? @default(4)
   financialYearStartDay   Int? @default(1)
+
+  /// Dynamic License Release & Wallet Policy settings (configured per tenant)
+  annualReleaseLimit           Int      @default(10)
+  allowEmployeeLicenseRelease  Boolean  @default(true)
+  allowPurchasedLicenseRelease Boolean  @default(true)
+  walletCreditRule             String   @default("PRO_RATA_REMAINING_MONTHS")
+  walletCreditPercentage       Decimal  @default(100.00) @db.Decimal(5, 2)
+  allowWalletRenewalRedemption Boolean  @default(true)
+  licenseReleasePolicyNotes    Json?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -3298,6 +3313,36 @@ model WalletTransaction {
 
   @@index([tenantId, createdAt])
   @@map("wallet_transactions")
+}
+
+/// Complete audit history of license releases (employee reassignment & purchased capacity releases).
+model LicenseRelease {
+  id                  String      @id @default(cuid())
+  tenantId            String
+  tenant              Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  releaseType         String      // EMPLOYEE_REASSIGNMENT | CAPACITY_WALLET_CREDIT | EXIT_RELEASE
+  calendarYear        Int
+  seatsReleased       Int         @default(1)
+  employeeId          String?
+  employee            TenantUser? @relation("LicenseReleaseEmployee", fields: [employeeId], references: [id], onDelete: SetNull)
+  employeeName        String?
+  employeeEmail       String?
+  employeeCode        String?
+  reason              String?     @db.Text
+  releasedValue       Decimal     @default(0.00) @db.Decimal(10, 2)
+  walletCredit        Decimal     @default(0.00) @db.Decimal(10, 2)
+  status              String      @default("COMPLETED") // AVAILABLE_FOR_REASSIGNMENT | CREDITED_TO_WALLET | COMPLETED
+  walletTransactionId String?     @unique
+  idempotencyKey      String?     @unique
+  performedById       String?
+  performedBy         TenantUser? @relation("LicenseReleasePerformer", fields: [performedById], references: [id], onDelete: SetNull)
+  createdAt           DateTime    @default(now())
+  updatedAt           DateTime    @updatedAt
+
+  @@index([tenantId, calendarYear])
+  @@index([tenantId, createdAt])
+  @@index([employeeId])
+  @@map("license_releases")
 }
 
 /// A single department clearance an exit needs. Rows are created when the exit

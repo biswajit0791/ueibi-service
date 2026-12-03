@@ -530,6 +530,7 @@ export async function resetPassword(req, res, next) {
              "status" = 'ACTIVE'::"UserStatus",
              "mustChangePassword" = false,
              "passwordChangedAt" = CURRENT_TIMESTAMP,
+             "activatedAt" = COALESCE("activatedAt", CURRENT_TIMESTAMP),
              "updatedAt" = CURRENT_TIMESTAMP
          WHERE "id" = $2`,
         newHash,

@@ -264,7 +264,7 @@ export function calculateAnnualCycle(startDate = new Date(), referenceDate = new
  * @param {Date | string} referenceDate - The purchase / request date (defaults to now)
  * @returns {number} Integer between 1 and 12
  */
-export function calculateRemainingMonths(renewalDate, referenceDate = new Date()) {
+export function calculateRemainingMonths(renewalDate, referenceDate = new Date(), { capAnnual = true } = {}) {
   const ref = new Date(referenceDate);
   const renewal = new Date(renewalDate);
 
@@ -274,7 +274,7 @@ export function calculateRemainingMonths(renewalDate, referenceDate = new Date()
 
   // If renewal date is past or equal, the term has lapsed or renews immediately
   if (renewal <= ref) {
-    return 12;
+    return capAnnual ? 12 : 0;
   }
 
   let months = (renewal.getFullYear() - ref.getFullYear()) * 12 + (renewal.getMonth() - ref.getMonth());
@@ -284,42 +284,91 @@ export function calculateRemainingMonths(renewalDate, referenceDate = new Date()
     months = 1;
   }
 
-  return Math.min(12, Math.max(1, months));
+  return capAnnual ? Math.min(12, Math.max(1, months)) : Math.max(1, months);
 }
 
 /** Per-seat annual price used only when nothing the company actually paid is on record. */
 export const DEFAULT_ANNUAL_UNIT_PRICE = 499.00;
 
+export function calculateRemainingDays(expiryDate, referenceDate = new Date()) {
+  const ref = new Date(referenceDate);
+  const exp = new Date(expiryDate);
+
+  if (Number.isNaN(exp.getTime()) || Number.isNaN(ref.getTime()) || exp <= ref) {
+    return 0;
+  }
+
+  const startUtc = Date.UTC(ref.getUTCFullYear(), ref.getUTCMonth(), ref.getUTCDate());
+  const endUtc = Date.UTC(exp.getUTCFullYear(), exp.getUTCMonth(), exp.getUTCDate());
+  const diffDays = Math.round((endUtc - startUtc) / 86400000);
+  return diffDays <= 0 ? 1 : diffDays;
+}
+
 /**
- * The company's current annual licence term — the one place every licence
+ * The company's current subscription term — the one place every licence
  * calculation (stats, pro-rata purchase, retraction credit, renewal) gets its
  * dates from, so they cannot disagree.
  *
- *   1. The subscription in force, while its end date is in the future.
- *   2. Otherwise tenant.planEndsAt, while in the future (term = the 12 months before it).
- *   3. Otherwise the current anniversary cycle from the original start, e.g.
- *      bought January 2025 → renews January 2026 → January 2027 …
- *
- * remainingMonths counts the current month as remaining (month-level billing):
- * a top-up in August against a January renewal pays for Aug–Dec (5), and
- * licences returned in May against a January renewal are credited for May–Dec (8).
+ * Respects promotional free months (e.g. Jan 2027–Jan 2028 + 2 free months = Mar 1, 2028)
+ * and never resets an active subscription expiry date using a fresh annual cycle.
  */
-export function resolveLicenseTerm({ subscriptionStartsAt, subscriptionEndsAt, planEndsAt, tenantCreatedAt } = {}, now = new Date()) {
-  const future = (d) => d && !Number.isNaN(new Date(d).getTime()) && new Date(d) > now;
+export function resolveLicenseTerm({
+  subscriptionStartsAt,
+  subscriptionEndsAt,
+  paidEndsAt,
+  paidDurationMonths,
+  freeDurationMonths,
+  promoMonths,
+  totalDurationMonths,
+  planEndsAt,
+  tenantCreatedAt,
+} = {}, now = new Date()) {
+  const effectiveFreeMonths = Math.max(0, Number(freeDurationMonths || 0), Number(promoMonths || 0));
+  const validDate = (d) => d && !Number.isNaN(new Date(d).getTime());
+
+  let candidateSubEnd = validDate(subscriptionEndsAt) ? new Date(subscriptionEndsAt) : null;
+  if (effectiveFreeMonths > 0) {
+    if (validDate(paidEndsAt)) {
+      const promoAdjusted = addMonths(new Date(paidEndsAt), effectiveFreeMonths);
+      if (!candidateSubEnd || promoAdjusted > candidateSubEnd) {
+        candidateSubEnd = promoAdjusted;
+      }
+    } else if (validDate(subscriptionStartsAt) && Number(paidDurationMonths) > 0) {
+      const promoAdjusted = addMonths(new Date(subscriptionStartsAt), Number(paidDurationMonths) + effectiveFreeMonths);
+      if (!candidateSubEnd || promoAdjusted > candidateSubEnd) {
+        candidateSubEnd = promoAdjusted;
+      }
+    }
+  }
+
+  const future = (d) => validDate(d) && new Date(d) > now;
   let startsAt;
   let endsAt;
-  if (future(subscriptionEndsAt)) {
-    endsAt = new Date(subscriptionEndsAt);
-    startsAt = subscriptionStartsAt ? new Date(subscriptionStartsAt) : addMonths(endsAt, -12);
+
+  if (future(candidateSubEnd)) {
+    endsAt = new Date(candidateSubEnd);
+    startsAt = validDate(subscriptionStartsAt) ? new Date(subscriptionStartsAt) : addMonths(endsAt, -(Number(totalDurationMonths) || (12 + effectiveFreeMonths)));
   } else if (future(planEndsAt)) {
     endsAt = new Date(planEndsAt);
-    startsAt = addMonths(endsAt, -12);
+    startsAt = validDate(subscriptionStartsAt) ? new Date(subscriptionStartsAt) : addMonths(endsAt, -12);
   } else {
     const cycle = calculateAnnualCycle(subscriptionStartsAt || planEndsAt || tenantCreatedAt || now, now);
     startsAt = cycle.startsAt;
-    endsAt = cycle.endsAt;
+    endsAt = effectiveFreeMonths > 0 ? addMonths(cycle.endsAt, effectiveFreeMonths) : cycle.endsAt;
   }
-  return { startsAt, endsAt, remainingMonths: calculateRemainingMonths(endsAt, now) };
+
+  const remainingDays = calculateRemainingDays(endsAt, now);
+  return {
+    startsAt,
+    endsAt,
+    paidEndsAt: validDate(paidEndsAt) ? new Date(paidEndsAt) : null,
+    paidDurationMonths: Number(paidDurationMonths || 12),
+    freeDurationMonths: effectiveFreeMonths,
+    totalDurationMonths: Number(totalDurationMonths) || (Number(paidDurationMonths || 12) + effectiveFreeMonths),
+    remainingMonths: calculateRemainingMonths(endsAt, now),
+    remainingTotalMonths: calculateRemainingMonths(endsAt, now, { capAnnual: false }),
+    remainingDays,
+  };
 }
 
 /**
@@ -327,12 +376,50 @@ export function resolveLicenseTerm({ subscriptionStartsAt, subscriptionEndsAt, p
  * term's own invoice (a snapshot, so a later package reprice does not change
  * what is credited back), then the package price, then the default.
  */
-export function resolveAnnualUnitPrice({ invoiceUnitPrice, packageUnitPrice } = {}) {
-  for (const v of [invoiceUnitPrice, packageUnitPrice]) {
+export function resolveAnnualUnitPrice({ invoiceUnitPrice, packageUnitPrice, registrationUnitPrice, configuredUnitPrice } = {}) {
+  for (const v of [invoiceUnitPrice, packageUnitPrice, registrationUnitPrice, configuredUnitPrice]) {
     const n = num(v);
     if (n > 0) return round2(n);
   }
   return DEFAULT_ANNUAL_UNIT_PRICE;
+}
+
+/**
+ * Daily Pro-Rata Formula for mid-term additional licenses:
+ *   Base Amount = Requested Seats × (Annual License Price / 365) × Remaining Days
+ *   GST Amount  = Base Amount × GST Rate
+ *   Total       = Base Amount + GST Amount
+ */
+export function calculateDailyProRataLicensePrice({
+  annualUnitPrice = DEFAULT_ANNUAL_UNIT_PRICE,
+  remainingDays = 365,
+  seats = 1,
+  taxRate = 0.18,
+} = {}) {
+  const days = Math.max(0, Number(remainingDays) || 0);
+  const qty = Math.max(1, Number(seats) || 1);
+  const annual = round2(annualUnitPrice);
+  const dailyRateRaw = annual / 365;
+  const subtotal = round2(qty * dailyRateRaw * days);
+  const proRataUnitPrice = round2(dailyRateRaw * days);
+  const effTaxRate = Math.max(0, Number(taxRate ?? 0.18));
+  const taxAmount = round2(subtotal * effTaxRate);
+  const totalAmount = round2(subtotal + taxAmount);
+  const fullYearTotal = round2(qty * annual * (1 + effTaxRate));
+
+  return {
+    annualUnitPrice: annual,
+    dailyUnitRate: Number(dailyRateRaw.toFixed(4)),
+    remainingDays: days,
+    daysInYear: 365,
+    proRataUnitPrice,
+    seats: qty,
+    subtotal,
+    taxRate: effTaxRate,
+    taxAmount,
+    totalAmount,
+    savingsVsFullYear: round2(Math.max(0, fullYearTotal - totalAmount)),
+  };
 }
 
 /**

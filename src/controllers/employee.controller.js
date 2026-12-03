@@ -1,5 +1,6 @@
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
+import Razorpay from 'razorpay';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma.js';
 import { sendMail } from '../lib/mailer.js';
@@ -22,6 +23,8 @@ import {
   listEmployeesQuerySchema,
   addLicenseSchema,
   validateFieldSchema,
+  releaseLicenseSchema,
+  sendWelcomeEmailsSchema,
 } from '../validations/employee.schema.js';
 import { env } from '../config/env.js';
 import { canCreateRole, getAllowedRoles } from '../lib/roleHierarchy.js';
@@ -41,6 +44,10 @@ import {
 } from '../lib/employeeValidation.js';
 import {
   getLicenseStats,
+  getTenantReleasePolicy,
+  releaseEmployeeLicense,
+  releaseMultipleEmployeeLicenses,
+  listTenantLicenseReleases,
   assertLicenseAvailable,
   assertBulkLicenseAvailable,
   listEligibleManagers,
@@ -53,10 +60,28 @@ import {
 } from '../services/license.service.js';
 import {
   calculateProRataLicensePrice,
+  calculateDailyProRataLicensePrice,
+  withInvoiceNumber,
   addMonths,
   round2,
 } from '../services/billing.service.js';
 import { generateReferenceCheckProfile } from '../services/pdf.service.js';
+
+let _empRazorpay = null;
+function onlinePaymentConfigured() {
+  return Boolean(env.razorpayKeyId && env.razorpayKeySecret);
+}
+function getRazorpayClient() {
+  if (_empRazorpay) return _empRazorpay;
+  if (!onlinePaymentConfigured()) {
+    throw Object.assign(
+      new Error('Online payment gateway is not configured on this server. Use Cheque or Bank Transfer instead.'),
+      { statusCode: 503, code: 'ONLINE_PAYMENT_UNAVAILABLE' }
+    );
+  }
+  _empRazorpay = new Razorpay({ key_id: env.razorpayKeyId, key_secret: env.razorpayKeySecret });
+  return _empRazorpay;
+}
 
 // ── Shared select for privileged (SUPER_ADMIN / ADMIN / HR) employee queries ──
 // Includes every onboarding field so the HR edit modal and read-only view
@@ -73,10 +98,32 @@ const PRIVILEGED_EMPLOYEE_SELECT = {
   designation: true,
   band: true,
   managerId: true,
+  manager: {
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      employeeId: true,
+      designation: true,
+    },
+  },
   joinDate: true,
   confirmationDate: true,
   officeLocation: true,
   createdAt: true,
+  lastLoginAt: true,
+  mustChangePassword: true,
+  inviteSentAt: true,
+  inviteResentCount: true,
+  activatedAt: true,
+  verificationStatus: true,
+  isVerified: true,
+  verifiedAt: true,
+  verifiedBy: true,
+  ueibiNotes: true,
+  ueibiSubmittedAt: true,
+  ueibiSubmittedBy: true,
+  annualEvaluation: true,
   phone: true,
   pan: true,
   aadhaar: true,
@@ -143,8 +190,18 @@ const PRIVILEGED_EMPLOYEE_SELECT = {
 function formatEmployeeResponse(emp) {
   if (!emp) return emp;
   const isVerified = Boolean(emp.isVerified || emp.status === 'ACTIVE');
+  const invitationStatus =
+    emp.status === 'EXITED'
+      ? 'EXITED'
+      : emp.status === 'ACTIVE' && !emp.mustChangePassword
+        ? 'ACTIVATED'
+        : emp.inviteSentAt || emp.status === 'INVITED'
+          ? 'INVITED'
+          : 'PENDING';
   return {
     ...emp,
+    reportingManager: emp.manager || null,
+    reportingManagerName: emp.manager?.name || null,
     isVerified,
     verificationStatus: emp.verificationStatus || (isVerified ? 'VERIFIED' : emp.status === 'INVITED' ? 'UNVERIFIED' : 'PENDING_UEIBI'),
     verifiedAt: emp.verifiedAt || null,
@@ -153,6 +210,11 @@ function formatEmployeeResponse(emp) {
     ueibiSubmittedAt: emp.ueibiSubmittedAt || null,
     ueibiSubmittedBy: emp.ueibiSubmittedBy || null,
     annualEvaluation: emp.annualEvaluation || null,
+    inviteSentAt: emp.inviteSentAt || null,
+    inviteResentCount: emp.inviteResentCount ?? 0,
+    activatedAt: emp.activatedAt || null,
+    lastLoginAt: emp.lastLoginAt || null,
+    invitationStatus,
   };
 }
 
@@ -162,7 +224,7 @@ function formatEmployeeResponse(emp) {
 async function issueInvitePasswordToken(tx, userId) {
   const rawToken = generateRawToken();
   const tokenHash = hashToken(rawToken);
-  const expiresMinutes = (env.passwordResetTokenExpiresMinutes || 72 * 60);
+  const expiresMinutes = Number(process.env.INVITE_TOKEN_EXPIRES_MINUTES) || 72 * 60;
   const expiresAt = new Date(Date.now() + expiresMinutes * 60 * 1000);
   const tokenId = `prt_${crypto.randomBytes(12).toString('hex')}`;
 
@@ -343,7 +405,7 @@ export async function inviteEmployee(req, res, next) {
     });
 
     if (existing) {
-      if (existing.status === 'INVITED') {
+      if (existing.tenantId === tenantId && !existing.isDeleted && existing.status === 'INVITED') {
         const { setupUrl, expiresHours } = await prisma.$transaction(async (tx) => {
           await tx.tenantUser.update({
             where: { id: existing.id },
@@ -359,6 +421,8 @@ export async function inviteEmployee(req, res, next) {
               phone: cleanPhone || existing.phone,
               pan: pan ? pan.trim().toUpperCase() : existing.pan,
               dob: parsedDob || existing.dob,
+              inviteSentAt: new Date(),
+              inviteResentCount: { increment: 1 },
             },
           });
           return issueInvitePasswordToken(tx, existing.id);
@@ -432,6 +496,7 @@ export async function inviteEmployee(req, res, next) {
           pan: pan ? pan.trim().toUpperCase() : null,
           dob: parsedDob,
           remarks: feedbackRemarks || null,
+          inviteSentAt: new Date(),
         },
       });
 
@@ -457,6 +522,10 @@ export async function inviteEmployee(req, res, next) {
     }).catch((err) => console.warn('[EMPLOYEE] Failed to send invite email:', err.message));
 
     const licenseStats = await getLicenseStats(tenantId);
+    emitToTenant(tenantId, 'LICENSE_CAPACITY_UPDATED', {
+      licenseStats,
+      message: `${user.name} invited (${licenseStats.activeEmployees}/${licenseStats.totalCapacity} licenses assigned).`,
+    });
     checkAndNotifyLowLicenseCapacity(tenantId).catch((err) =>
       console.warn('[LICENSE] Low capacity check failed:', err.message)
     );
@@ -686,6 +755,7 @@ export async function bulkInviteEmployees(req, res, next) {
             managerId: resolvedManagerId,
             joinDate: isNaN(parsedJoinDate.getTime()) ? new Date() : parsedJoinDate,
             phone: emp.phone ? emp.phone.trim() : null,
+            inviteSentAt: new Date(),
           },
         });
 
@@ -719,6 +789,10 @@ export async function bulkInviteEmployees(req, res, next) {
     }
 
     const licenseStats = await getLicenseStats(tenantId);
+    emitToTenant(tenantId, 'LICENSE_CAPACITY_UPDATED', {
+      licenseStats,
+      message: `${createdUsers.length} employee(s) onboarded (${licenseStats.activeEmployees}/${licenseStats.totalCapacity} licenses assigned).`,
+    });
     checkAndNotifyLowLicenseCapacity(tenantId).catch((err) =>
       console.warn('[LICENSE] Low capacity check failed:', err.message)
     );
@@ -766,12 +840,24 @@ export async function resendInvite(req, res, next) {
       return res.status(404).json({ error: 'Employee not found' });
     }
 
-    if (user.status !== 'INVITED') {
-      return res.status(400).json({ error: 'Invitation can only be re-sent to employees with status INVITED' });
+    if (user.status === 'EXITED') {
+      return res.status(400).json({ error: 'Cannot send welcome email to an exited employee.' });
+    }
+    if (user.status !== 'INVITED' && !user.mustChangePassword) {
+      return res.status(400).json({ error: 'Invitation can only be sent to employees who have not completed activation yet.' });
     }
 
-    const { setupUrl, expiresHours } = await prisma.$transaction(async (tx) => {
-      return issueInvitePasswordToken(tx, user.id);
+    const { setupUrl, expiresHours, updatedUser } = await prisma.$transaction(async (tx) => {
+      const tokenData = await issueInvitePasswordToken(tx, user.id);
+      const u = await tx.tenantUser.update({
+        where: { id: user.id },
+        data: {
+          inviteSentAt: new Date(),
+          inviteResentCount: { increment: user.inviteSentAt ? 1 : 0 },
+        },
+        select: { id: true, inviteSentAt: true, inviteResentCount: true },
+      });
+      return { ...tokenData, updatedUser: u };
     });
 
     const tenant = await prisma.tenant.findUnique({
@@ -790,13 +876,142 @@ export async function resendInvite(req, res, next) {
 
     await sendMail({
       to: user.email,
-      subject: `Invitation to join ${companyName} - Set Your Password`,
+      subject: `Welcome to ${companyName} - Set Your Password`,
       text,
       html,
       event: 'EMPLOYEE_INVITED',
     });
 
-    return res.status(200).json({ message: 'Invitation email re-sent successfully' });
+    return res.status(200).json({
+      message: 'Welcome activation email sent successfully',
+      inviteSentAt: updatedUser.inviteSentAt,
+      inviteResentCount: updatedUser.inviteResentCount,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * POST /api/employees/send-welcome-emails
+ * Sends or safely re-sends single-use time-limited activation links to selected employees.
+ */
+export async function sendWelcomeEmails(req, res, next) {
+  try {
+    const parsed = sendWelcomeEmailsSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues?.[0]?.message || 'Validation failed', details: parsed.error.issues });
+    }
+
+    const { employeeIds, allowResend } = parsed.data;
+    const tenantId = req.tenantId;
+    const uniqueIds = Array.from(new Set(employeeIds));
+
+    const [tenant, users] = await Promise.all([
+      prisma.tenant.findUnique({ where: { id: tenantId }, select: { companyName: true } }),
+      prisma.tenantUser.findMany({
+        where: { id: { in: uniqueIds }, tenantId, isDeleted: false },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          status: true,
+          mustChangePassword: true,
+          inviteSentAt: true,
+          inviteResentCount: true,
+        },
+      }),
+    ]);
+
+    const companyName = tenant?.companyName || 'your organization';
+    const userMap = new Map(users.map((u) => [u.id, u]));
+
+    const sent = [];
+    const skipped = [];
+    const failed = [];
+    const nowMs = Date.now();
+
+    for (const id of uniqueIds) {
+      const user = userMap.get(id);
+      if (!user) {
+        skipped.push({ id, reason: 'Employee not found in this organization' });
+        continue;
+      }
+      if (user.status === 'EXITED') {
+        skipped.push({ id: user.id, name: user.name, email: user.email, reason: 'Employee has exited' });
+        continue;
+      }
+      if (user.status === 'ACTIVE' && !user.mustChangePassword) {
+        skipped.push({ id: user.id, name: user.name, email: user.email, reason: 'Account already activated' });
+        continue;
+      }
+      if (!allowResend && user.inviteSentAt) {
+        skipped.push({ id: user.id, name: user.name, email: user.email, reason: 'Invitation already sent' });
+        continue;
+      }
+      if (user.inviteSentAt && (nowMs - new Date(user.inviteSentAt).getTime()) < 30 * 1000) {
+        skipped.push({ id: user.id, name: user.name, email: user.email, reason: 'Recently sent (wait 30s before resending)' });
+        continue;
+      }
+
+      try {
+        const { setupUrl, expiresHours, updated } = await prisma.$transaction(async (tx) => {
+          const tokenData = await issueInvitePasswordToken(tx, user.id);
+          const u = await tx.tenantUser.update({
+            where: { id: user.id },
+            data: {
+              inviteSentAt: new Date(),
+              inviteResentCount: { increment: user.inviteSentAt ? 1 : 0 },
+            },
+            select: { inviteSentAt: true, inviteResentCount: true },
+          });
+          return { ...tokenData, updated: u };
+        });
+
+        const { html, text } = renderInvitationEmail({
+          setupUrl,
+          expiresHours,
+          name: user.name,
+          companyName,
+          email: user.email,
+        });
+
+        await sendMail({
+          to: user.email,
+          subject: `Welcome to ${companyName} - Set Your Password`,
+          text,
+          html,
+          event: user.inviteSentAt ? 'EMPLOYEE_INVITE_RESENT' : 'EMPLOYEE_INVITED',
+        });
+
+        sent.push({
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          inviteSentAt: updated.inviteSentAt,
+          inviteResentCount: updated.inviteResentCount,
+        });
+      } catch (sendErr) {
+        failed.push({
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          error: sendErr.message || 'Email delivery failed',
+        });
+      }
+    }
+
+    return res.status(200).json({
+      message: sent.length > 0
+        ? `Sent welcome email to ${sent.length} employee(s).${skipped.length ? ` (${skipped.length} skipped)` : ''}`
+        : 'No eligible unactivated employees selected for welcome email delivery.',
+      sentCount: sent.length,
+      skippedCount: skipped.length,
+      failedCount: failed.length,
+      sent,
+      skipped,
+      failed,
+    });
   } catch (err) {
     next(err);
   }
@@ -1067,7 +1282,18 @@ export async function listEmployees(req, res, next) {
     if (!parsedQuery.success) {
       return res.status(400).json({ error: 'Validation failed', details: parsedQuery.error.issues });
     }
-    const { search, role, status } = parsedQuery.data;
+    const {
+      search,
+      role,
+      status,
+      department,
+      empType,
+      verificationStatus,
+      sortBy = 'createdAt',
+      sortDir = 'desc',
+      page,
+      limit,
+    } = parsedQuery.data;
 
     const where = { tenantId, isDeleted: false };
 
@@ -1077,12 +1303,37 @@ export async function listEmployees(req, res, next) {
     if (status) {
       where.status = status;
     }
+    if (department) {
+      where.department = { equals: department, mode: 'insensitive' };
+    }
+    if (empType) {
+      where.empType = empType;
+    }
+    if (verificationStatus && verificationStatus !== 'ALL') {
+      if (verificationStatus === 'PENDING_SETUP') {
+        where.status = 'INVITED';
+      } else if (verificationStatus === 'VERIFIED') {
+        where.OR = [
+          { isVerified: true },
+          { verificationStatus: 'VERIFIED' },
+          { status: 'ACTIVE' },
+        ];
+      } else {
+        where.verificationStatus = verificationStatus;
+      }
+    }
     if (search) {
-      where.OR = [
+      const searchCond = [
         { name: { contains: search, mode: 'insensitive' } },
         { email: { contains: search, mode: 'insensitive' } },
         { employeeId: { contains: search, mode: 'insensitive' } },
       ];
+      if (where.OR) {
+        where.AND = [{ OR: where.OR }, { OR: searchCond }];
+        delete where.OR;
+      } else {
+        where.OR = searchCond;
+      }
     }
 
     const isPrivileged = ['SUPER_ADMIN', 'ADMIN', 'HR'].includes(req.user.role);
@@ -1101,17 +1352,110 @@ export async function listEmployees(req, res, next) {
           designation: true,
           band: true,
           managerId: true,
+          manager: {
+            select: { id: true, name: true, email: true, employeeId: true, designation: true },
+          },
           joinDate: true,
           createdAt: true,
+          lastLoginAt: true,
+          mustChangePassword: true,
+          inviteSentAt: true,
+          inviteResentCount: true,
+          activatedAt: true,
+          verificationStatus: true,
+          isVerified: true,
         };
 
-    const items = await prisma.tenantUser.findMany({
+    const allowedSortFields = new Set(['name', 'employeeId', 'designation', 'department', 'joinDate', 'empType', 'status', 'createdAt']);
+    const safeSortBy = allowedSortFields.has(sortBy) ? sortBy : 'createdAt';
+    const safeSortDir = sortDir === 'asc' ? 'asc' : 'desc';
+
+    const queryOpts = {
       where,
-      orderBy: { createdAt: 'desc' },
+      orderBy: { [safeSortBy]: safeSortDir },
       select,
+    };
+    if (page && limit) {
+      queryOpts.skip = (page - 1) * limit;
+      queryOpts.take = limit;
+    }
+
+    const [items, total] = await Promise.all([
+      prisma.tenantUser.findMany(queryOpts),
+      prisma.tenantUser.count({ where }),
+    ]);
+
+    res.json({
+      items: items.map(formatEmployeeResponse),
+      total,
+      page: page || 1,
+      limit: limit || items.length,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function exportEmployeesCsv(req, res, next) {
+  try {
+    const tenantId = req.tenantId;
+    const { search, status, department } = req.query || {};
+    const where = { tenantId, isDeleted: false };
+    if (status && ['INVITED', 'ACTIVE', 'EXITED'].includes(status)) where.status = status;
+    if (department) where.department = { equals: String(department), mode: 'insensitive' };
+    if (search) {
+      where.OR = [
+        { name: { contains: String(search), mode: 'insensitive' } },
+        { email: { contains: String(search), mode: 'insensitive' } },
+        { employeeId: { contains: String(search), mode: 'insensitive' } },
+      ];
+    }
+
+    const rows = await prisma.tenantUser.findMany({
+      where,
+      orderBy: { name: 'asc' },
+      select: {
+        employeeId: true,
+        name: true,
+        email: true,
+        designation: true,
+        department: true,
+        empType: true,
+        status: true,
+        joinDate: true,
+        phone: true,
+        inviteSentAt: true,
+        activatedAt: true,
+        manager: { select: { name: true } },
+      },
     });
 
-    res.json({ items: items.map(formatEmployeeResponse) });
+    const escapeCsv = (val) => {
+      const s = val == null ? '' : String(val);
+      return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const headers = ['Employee ID', 'Name', 'Email', 'Designation', 'Department', 'Reporting Manager', 'Joining Date', 'Employment Type', 'Status', 'Phone', 'Invite Sent At', 'Activated At'];
+    const lines = [headers.join(',')];
+    for (const r of rows) {
+      lines.push([
+        r.employeeId || '',
+        r.name || '',
+        r.email || '',
+        r.designation || '',
+        r.department || '',
+        r.manager?.name || '',
+        r.joinDate ? new Date(r.joinDate).toISOString().split('T')[0] : '',
+        r.empType || '',
+        r.status || '',
+        r.phone || '',
+        r.inviteSentAt ? new Date(r.inviteSentAt).toISOString() : '',
+        r.activatedAt ? new Date(r.activatedAt).toISOString() : '',
+      ].map(escapeCsv).join(','));
+    }
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="employees-${new Date().toISOString().slice(0, 10)}.csv"`);
+    res.send(lines.join('\r\n'));
   } catch (err) {
     next(err);
   }
@@ -1183,24 +1527,38 @@ export async function getEmployeeStats(req, res, next) {
 export async function listLicenseRequests(req, res, next) {
   try {
     const tenantId = req.tenantId;
-    const requests = await prisma.licenseRequest.findMany({
-      where: { tenantId },
-      orderBy: { createdAt: 'desc' },
-      include: {
-        requestedBy: {
-          select: { id: true, name: true, email: true, role: true, designation: true },
+    const [requests, stats, term] = await Promise.all([
+      prisma.licenseRequest.findMany({
+        where: { tenantId },
+        orderBy: { createdAt: 'desc' },
+        include: {
+          requestedBy: {
+            select: { id: true, name: true, email: true, role: true, designation: true },
+          },
+          paidBy: {
+            select: { id: true, name: true, email: true, role: true },
+          },
         },
-        paidBy: {
-          select: { id: true, name: true, email: true, role: true },
-        },
-      },
-    });
-
-    const stats = await getLicenseStats(tenantId);
+      }),
+      getLicenseStats(tenantId),
+      getLicenseTerm(tenantId),
+    ]);
 
     res.json({
       requests,
       licenseStats: stats,
+      subscriptionTerm: {
+        startsAt: term.startsAt,
+        endsAt: term.endsAt,
+        paidEndsAt: term.paidEndsAt,
+        paidDurationMonths: term.paidDurationMonths,
+        freeDurationMonths: term.freeDurationMonths,
+        totalDurationMonths: term.totalDurationMonths,
+        remainingDays: term.remainingDays,
+        annualUnitPrice: term.annualUnitPrice,
+        dailyUnitRate: term.dailyUnitRate,
+        gstRate: term.gstRate,
+      },
     });
   } catch (err) {
     next(err);
@@ -1209,30 +1567,34 @@ export async function listLicenseRequests(req, res, next) {
 
 /**
  * POST /api/employees/request-license
- * Allows HR to submit a license purchase request to Finance with estimated price breakdown.
+ * Allows HR to submit a license purchase request to Finance with backend-authoritative daily pro-rata breakdown.
  */
 export async function requestTenantLicenses(req, res, next) {
   try {
     const tenantId = req.tenantId;
     const seats = parseInt(req.body.seats, 10);
-    const reason = req.body.reason || 'HR employee capacity expansion';
+    const reason = String(req.body.reason || 'HR employee capacity expansion').trim();
 
-    if (!seats || isNaN(seats) || seats < 1) {
-      return res.status(400).json({ error: 'Please specify at least 1 license seat to request.' });
+    if (!seats || isNaN(seats) || seats < 1 || seats > 10000) {
+      return res.status(400).json({ error: 'Please specify a valid number of license seats (1–10,000).' });
     }
 
-    // Additional licences are charged only for the months left in the annual term.
-    const { remainingMonths, annualUnitPrice } = await getLicenseTerm(tenantId);
-    const pricing = calculateProRataLicensePrice({
-      annualUnitPrice,
-      remainingMonths,
+    const now = new Date();
+    const term = await getLicenseTerm(tenantId, { now });
+    if (term.subscription?.endsAt && new Date(term.subscription.endsAt) <= now) {
+      return res.status(400).json({ error: 'Current subscription has expired. Please renew the subscription before requesting additional licenses.' });
+    }
+
+    const pricing = calculateDailyProRataLicensePrice({
+      annualUnitPrice: term.annualUnitPrice,
+      remainingDays: term.remainingDays,
       seats,
-      taxRate: 0.18,
+      taxRate: term.gstRate,
     });
 
-    const proRataNote = remainingMonths < 12
-      ? ` [Pro-rata: ${remainingMonths}/12 months @ ₹${pricing.proRataUnitPrice.toFixed(2)}/seat]`
-      : '';
+    const expiryLabel = term.endsAt ? new Date(term.endsAt).toISOString().split('T')[0] : 'Term End';
+    const promoNote = term.freeDurationMonths > 0 ? `, incl. +${term.freeDurationMonths} promo mo` : '';
+    const proRataNote = ` [Pro-rata: ${term.remainingDays} days until ${expiryLabel}${promoNote} @ ₹${pricing.dailyUnitRate.toFixed(2)}/day]`;
 
     const licenseReq = await prisma.licenseRequest.create({
       data: {
@@ -1265,12 +1627,138 @@ export async function requestTenantLicenses(req, res, next) {
 
     emitToTenant(tenantId, 'LICENSE_REQUEST_CREATED', {
       request: licenseReq,
-      message: `HR submitted a request for ${seats} additional licenses (₹${pricing.totalAmount.toLocaleString('en-IN')}${remainingMonths < 12 ? `, ${remainingMonths} months pro-rata` : ''}).`,
+      message: `HR submitted a request for ${seats} additional licenses (₹${pricing.totalAmount.toLocaleString('en-IN')} for ${term.remainingDays} remaining days).`,
     });
 
     res.json({
-      message: `License request for ${seats} seat(s) submitted to Finance successfully. Estimated amount: ₹${pricing.totalAmount.toLocaleString('en-IN')}${remainingMonths < 12 ? ` (Pro-rata for ${remainingMonths} remaining months)` : ''}.`,
+      message: `License request for ${seats} seat(s) submitted to Finance successfully. Estimated amount: ₹${pricing.totalAmount.toLocaleString('en-IN')} (Pro-rata for ${term.remainingDays} remaining days until ${expiryLabel}).`,
       request: licenseReq,
+      pricing,
+      subscriptionTerm: {
+        startsAt: term.startsAt,
+        endsAt: term.endsAt,
+        freeDurationMonths: term.freeDurationMonths,
+        remainingDays: term.remainingDays,
+        annualUnitPrice: term.annualUnitPrice,
+        dailyUnitRate: term.dailyUnitRate,
+        gstRate: term.gstRate,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * POST /api/employees/license-order
+ * Creates an authoritative Razorpay order for tenant license purchase (request or direct),
+ * strictly computed from backend daily pro-rata rules.
+ */
+export async function createTenantLicenseOrder(req, res, next) {
+  try {
+    const tenantId = req.tenantId;
+    const { requestId, seats: rawSeats, useWalletCredit = false, applyGst = true } = req.body || {};
+    const now = new Date();
+    const [term, policy, tenantRow] = await Promise.all([
+      getLicenseTerm(tenantId, { now }),
+      getTenantReleasePolicy(tenantId),
+      prisma.tenant.findUnique({ where: { id: tenantId }, select: { creditBalance: true } }),
+    ]);
+
+    if (term.subscription?.endsAt && new Date(term.subscription.endsAt) <= now) {
+      return res.status(400).json({ error: 'Current subscription has expired. Please renew before adding additional licenses.' });
+    }
+
+    let seats = 0;
+
+    if (requestId) {
+      const targetRequest = await prisma.licenseRequest.findUnique({
+        where: { id: requestId },
+      });
+      if (!targetRequest || targetRequest.tenantId !== tenantId) {
+        return res.status(404).json({ error: 'License request not found.' });
+      }
+      if (targetRequest.status === 'PAID') {
+        return res.status(409).json({ error: 'This license request has already been paid.' });
+      }
+      if (['REJECTED', 'CANCELLED'].includes(targetRequest.status)) {
+        return res.status(400).json({ error: `Cannot process payment for a ${targetRequest.status.toLowerCase()} license request.` });
+      }
+      seats = targetRequest.seats;
+    } else {
+      seats = parseInt(rawSeats, 10);
+      if (!seats || isNaN(seats) || seats < 1 || seats > 10000) {
+        return res.status(400).json({ error: 'Please specify a valid seat count (1–10,000).' });
+      }
+    }
+
+    // Backend-authoritative calculation (never trust frontend amounts)
+    const effectiveApplyGst = applyGst !== false && applyGst !== 'false';
+    const pricing = calculateDailyProRataLicensePrice({
+      annualUnitPrice: term.annualUnitPrice,
+      remainingDays: term.remainingDays,
+      seats,
+      taxRate: effectiveApplyGst ? term.gstRate : 0,
+    });
+    const totalAmount = pricing.totalAmount;
+
+    const availableCredit = Number(tenantRow?.creditBalance || 0);
+    const creditToRedeem = (useWalletCredit && policy.allowWalletRenewalRedemption)
+      ? round2(Math.min(availableCredit, totalAmount))
+      : 0;
+    const netPayable = round2(totalAmount - creditToRedeem);
+
+    if (netPayable <= 0) {
+      return res.json({
+        onlinePaymentAvailable: false,
+        fullyCoveredByWallet: true,
+        totalAmount,
+        creditToRedeem,
+        netPayable: 0,
+        availableCredit,
+        pricing,
+      });
+    }
+
+    if (!onlinePaymentConfigured()) {
+      return res.json({
+        onlinePaymentAvailable: false,
+        totalAmount,
+        creditToRedeem,
+        netPayable,
+        availableCredit,
+        pricing,
+      });
+    }
+
+    const rzp = getRazorpayClient();
+    const amountPaise = Math.max(100, Math.round(netPayable * 100));
+    const order = await rzp.orders.create({
+      amount: amountPaise,
+      currency: 'INR',
+      receipt: `lic_${tenantId.slice(-8)}_${Date.now()}`,
+      notes: {
+        type: 'TENANT_LICENSE_PURCHASE',
+        tenantId,
+        userId: req.user.id,
+        requestId: requestId || '',
+        seats: String(seats),
+        creditToRedeem: String(creditToRedeem),
+        applyGst: String(effectiveApplyGst),
+      },
+    });
+
+    return res.json({
+      onlinePaymentAvailable: true,
+      mode: env.razorpayKeyId.startsWith('rzp_test_') ? 'test' : 'live',
+      keyId: env.razorpayKeyId,
+      orderId: order.id,
+      amountPaise: order.amount,
+      currency: order.currency,
+      totalAmount,
+      creditToRedeem,
+      netPayable,
+      availableCredit,
       pricing,
     });
   } catch (err) {
@@ -1280,231 +1768,465 @@ export async function requestTenantLicenses(req, res, next) {
 
 /**
  * POST /api/employees/pay-license
- * Allows Finance / Leadership to review, pay, and purchase licenses.
- * Increases the tenant's license capacity and notifies CEO, Finance, and HR.
  */
 export async function payAndAddLicenses(req, res, next) {
   try {
     const tenantId = req.tenantId;
-    const { requestId, paymentMethod = 'UPI', paymentRef, notes } = req.body;
-    let additionalSeats = 0;
-    let targetRequest = null;
-    let totalPaid = 0;
+    const {
+      requestId,
+      paymentMethod = 'UPI',
+      paymentRef,
+      notes,
+      useWalletCredit = false,
+      applyGst = true,
+      razorpay_order_id,
+      razorpay_payment_id,
+      razorpay_signature,
+    } = req.body || {};
 
-    const tenant = await prisma.tenant.findUnique({
-      where: { id: tenantId },
-      select: {
-        id: true,
-        companyName: true,
-        licenseLimit: true,
-        planEndsAt: true,
-        createdAt: true,
-        gstAddress: true,
-        registration: { select: { gstin: true, gstAddress: true } },
-        subscriptions: {
-          where: { state: 'ACTIVE' },
-          orderBy: { startsAt: 'desc' },
-          take: 1,
-        },
-      },
-    });
+    // Verify Razorpay signature before touching database if Razorpay fields are present
+    const hasRazorpayProof = Boolean(razorpay_order_id || razorpay_payment_id || razorpay_signature);
+    let verifiedOrder = null;
+    if (hasRazorpayProof) {
+      if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
+        return res.status(400).json({ error: 'Incomplete Razorpay payment verification payload.' });
+      }
+      if (!onlinePaymentConfigured()) {
+        return res.status(503).json({ error: 'Razorpay is not configured on this server.' });
+      }
+      const expectedSig = crypto
+        .createHmac('sha256', env.razorpayKeySecret)
+        .update(`${razorpay_order_id}|${razorpay_payment_id}`)
+        .digest('hex');
+      if (expectedSig !== razorpay_signature) {
+        return res.status(400).json({ error: 'Invalid payment signature. License allocation aborted.' });
+      }
+      const rzp = getRazorpayClient();
+      const order = await rzp.orders.fetch(razorpay_order_id);
+      if (!order || order.notes?.tenantId !== tenantId) {
+        return res.status(403).json({ error: 'Payment order does not belong to this organization.' });
+      }
+      if (order.status !== 'paid' && Number(order.amount_paid || 0) < Number(order.amount || 0)) {
+        const paymentObj = await rzp.payments.fetch(razorpay_payment_id);
+        if (!paymentObj || paymentObj.order_id !== razorpay_order_id || !['captured', 'authorized'].includes(paymentObj.status)) {
+          return res.status(400).json({ error: 'Payment has not completed capture in Razorpay.' });
+        }
+      }
+      verifiedOrder = order;
+    }
 
-    if (!tenant) {
-      return res.status(404).json({ error: 'Tenant not found.' });
+    const effectiveRef = (razorpay_payment_id || paymentRef || '').trim() || `TXN-${Date.now().toString(36).toUpperCase()}`;
+
+    // Idempotency guard: prevent duplicate license grants for the same payment reference
+    if (razorpay_payment_id || paymentRef) {
+      const existingPaid = await prisma.licenseRequest.findFirst({
+        where: { tenantId, status: 'PAID', paymentRef: effectiveRef },
+      });
+      if (existingPaid) {
+        const stats = await getLicenseStats(tenantId);
+        return res.json({
+          alreadyProcessed: true,
+          message: `Payment reference ${effectiveRef} was already processed.`,
+          newCapacity: stats.totalCapacity,
+          addedSeats: existingPaid.seats,
+          licenseStats: stats,
+          paymentRef: effectiveRef,
+          totalPaid: Number(existingPaid.totalAmount),
+        });
+      }
     }
 
     const now = new Date();
-    // Annual cycle: added seats co-terminate with the current annual term.
-    const term = await getLicenseTerm(tenantId, { now });
-    const effectiveEndsAt = term.endsAt;
-    const { remainingMonths, annualUnitPrice } = term;
-
-    if (requestId) {
-      targetRequest = await prisma.licenseRequest.findUnique({
-        where: { id: requestId },
-        include: { requestedBy: true },
-      });
-
-      if (!targetRequest || targetRequest.tenantId !== tenantId) {
-        return res.status(404).json({ error: 'License request not found.' });
-      }
-
-      if (targetRequest.status === 'PAID') {
-        return res.status(400).json({ error: 'This license request has already been paid and processed.' });
-      }
-
-      additionalSeats = targetRequest.seats;
-      totalPaid = Number(targetRequest.totalAmount);
-
-      await prisma.licenseRequest.update({
-        where: { id: requestId },
-        data: {
-          status: 'PAID',
-          paidById: req.user.id,
-          paidAt: now,
-          paymentMethod: paymentMethod || 'ONLINE',
-          paymentRef: paymentRef || `TXN-${Date.now().toString(36).toUpperCase()}`,
+    const txOutcome = await prisma.$transaction(async (tx) => {
+      await tx.$queryRawUnsafe('SELECT "id" FROM "tenants" WHERE "id" = $1 FOR UPDATE', tenantId);
+      const tenant = await tx.tenant.findUnique({
+        where: { id: tenantId },
+        select: {
+          id: true,
+          companyName: true,
+          licenseLimit: true,
+          creditBalance: true,
+          planEndsAt: true,
+          createdAt: true,
+          city: true,
+          bdmName: true,
+          gstAddress: true,
+          registration: { select: { gstin: true, gstAddress: true } },
+          subscriptions: {
+            where: { state: 'ACTIVE' },
+            orderBy: { startsAt: 'desc' },
+            take: 1,
+          },
         },
       });
-    } else {
-      // Direct license purchase by Finance / Admin
-      const seats = parseInt(req.body.seats || req.body.additionalSeats, 10);
-      if (!seats || isNaN(seats) || seats < 1) {
-        return res.status(400).json({ error: 'Please specify a valid number of license seats to purchase.' });
+
+      if (!tenant) {
+        throw Object.assign(new Error('Tenant not found.'), { statusCode: 404 });
       }
 
-      additionalSeats = seats;
-      const pricing = calculateProRataLicensePrice({
+      const term = await getLicenseTerm(tenantId, { client: tx, now });
+      if (term.subscription?.endsAt && new Date(term.subscription.endsAt) <= now) {
+        throw Object.assign(new Error('Current subscription has expired. Please renew the subscription before purchasing additional seats.'), { statusCode: 400 });
+      }
+      const effectiveEndsAt = term.endsAt;
+      const { remainingDays, remainingMonths, annualUnitPrice, gstRate, freeDurationMonths } = term;
+
+      let additionalSeats = 0;
+      let targetRequest = null;
+
+      if (requestId) {
+        targetRequest = await tx.licenseRequest.findUnique({
+          where: { id: requestId },
+        });
+        if (!targetRequest || targetRequest.tenantId !== tenantId) {
+          throw Object.assign(new Error('License request not found.'), { statusCode: 404 });
+        }
+        if (targetRequest.status === 'PAID') {
+          throw Object.assign(new Error('This license request has already been paid and processed.'), { statusCode: 409 });
+        }
+        if (['REJECTED', 'CANCELLED'].includes(targetRequest.status)) {
+          throw Object.assign(new Error(`Cannot process payment for a ${targetRequest.status.toLowerCase()} license request.`), { statusCode: 400 });
+        }
+
+        additionalSeats = targetRequest.seats;
+      } else {
+        const seats = parseInt(req.body.seats || req.body.additionalSeats, 10);
+        if (!seats || isNaN(seats) || seats < 1 || seats > 10000) {
+          throw Object.assign(new Error('Please specify a valid number of license seats (1–10,000).'), { statusCode: 400 });
+        }
+        additionalSeats = seats;
+      }
+
+      // Source of truth: authoritative backend daily pro-rata calculation
+      const effectiveApplyGst = verifiedOrder?.notes?.applyGst !== undefined
+        ? verifiedOrder.notes.applyGst !== 'false'
+        : (applyGst !== false && applyGst !== 'false');
+      const pricing = calculateDailyProRataLicensePrice({
         annualUnitPrice,
-        remainingMonths,
+        remainingDays,
         seats: additionalSeats,
-        taxRate: 0.18,
+        taxRate: effectiveApplyGst ? gstRate : 0,
       });
+      const expiryIso = effectiveEndsAt ? new Date(effectiveEndsAt).toISOString().split('T')[0] : 'Term End';
+      const promoNote = freeDurationMonths > 0 ? `, incl. +${freeDurationMonths} promo mo` : '';
+      const proRataNote = ` [Pro-rata: ${remainingDays} days until ${expiryIso}${promoNote} @ ₹${pricing.dailyUnitRate.toFixed(2)}/day]`;
 
-      totalPaid = pricing.totalAmount;
-      const proRataNote = remainingMonths < 12
-        ? ` [Pro-rata: ${remainingMonths}/12 months @ ₹${pricing.proRataUnitPrice.toFixed(2)}/seat]`
-        : '';
+      if (requestId) {
+        targetRequest = await tx.licenseRequest.update({
+          where: { id: requestId },
+          data: {
+            unitPrice: pricing.proRataUnitPrice,
+            taxRate: pricing.taxRate,
+            taxAmount: pricing.taxAmount,
+            totalAmount: pricing.totalAmount,
+            status: 'PAID',
+            paidById: req.user.id,
+            paidAt: now,
+            paymentMethod: hasRazorpayProof ? 'ONLINE' : (paymentMethod || 'ONLINE'),
+            paymentRef: effectiveRef,
+          },
+        });
+      } else {
+        targetRequest = await tx.licenseRequest.create({
+          data: {
+            tenantId,
+            requestedById: req.user.id,
+            paidById: req.user.id,
+            paidAt: now,
+            seats: additionalSeats,
+            unitPrice: pricing.proRataUnitPrice,
+            taxRate: pricing.taxRate,
+            taxAmount: pricing.taxAmount,
+            totalAmount: pricing.totalAmount,
+            currency: 'INR',
+            reason: `${req.body.reason || 'Direct license purchase'}${proRataNote}`,
+            status: 'PAID',
+            paymentMethod: hasRazorpayProof ? 'ONLINE' : (paymentMethod || 'ONLINE'),
+            paymentRef: effectiveRef,
+          },
+        });
+      }
 
-      targetRequest = await prisma.licenseRequest.create({
+      const policy = await getTenantReleasePolicy(tenantId, { client: tx });
+      const subtotal = pricing.subtotal;
+      const gst = pricing.taxAmount;
+      const grossTotal = pricing.totalAmount;
+      const availableCredit = Number(tenant.creditBalance || 0);
+      const creditToRedeem = (useWalletCredit && policy.allowWalletRenewalRedemption)
+        ? round2(Math.min(availableCredit, grossTotal))
+        : 0;
+      const netPayable = round2(grossTotal - creditToRedeem);
+      const newCreditBalance = round2(availableCredit - creditToRedeem);
+
+      if (verifiedOrder && netPayable > 0 && Number(verifiedOrder.amount || 0) < Math.round(netPayable * 100) - 100) {
+        throw Object.assign(new Error('Paid Razorpay order amount does not match net payable amount.'), { statusCode: 400 });
+      }
+
+      const newLimit = (tenant.licenseLimit || 0) + additionalSeats;
+
+      await tx.tenant.update({
+        where: { id: tenantId },
         data: {
-          tenantId,
-          requestedById: req.user.id,
-          paidById: req.user.id,
-          paidAt: now,
-          seats: additionalSeats,
-          unitPrice: pricing.proRataUnitPrice,
-          taxRate: pricing.taxRate,
-          taxAmount: pricing.taxAmount,
-          totalAmount: totalPaid,
-          currency: 'INR',
-          reason: `${req.body.reason || 'Finance direct license purchase'}${proRataNote}`,
-          status: 'PAID',
-          paymentMethod: paymentMethod || 'ONLINE',
-          paymentRef: paymentRef || `TXN-${Date.now().toString(36).toUpperCase()}`,
+          licenseLimit: newLimit,
+          // Preserve existing subscription expiry (never reset to a fresh annual cycle)
+          planEndsAt: tenant.planEndsAt || effectiveEndsAt,
+          creditBalance: newCreditBalance,
         },
       });
-    }
 
-    const newLimit = (tenant.licenseLimit || 0) + additionalSeats;
+      const activeSub = tenant.subscriptions?.[0];
+      let subId = activeSub?.id || null;
+      if (activeSub) {
+        // Inherit existing start/end dates & promo terms cleanly — only update total seatCount
+        await tx.subscription.update({
+          where: { id: activeSub.id },
+          data: {
+            seatCount: newLimit,
+          },
+        });
+      } else {
+        const createdSub = await tx.subscription.create({
+          data: {
+            tenantId,
+            packageName: `${newLimit} Licenses (Subscription Term)`,
+            seatCount: newLimit,
+            state: 'ACTIVE',
+            startsAt: term.startsAt,
+            endsAt: effectiveEndsAt,
+            paidEndsAt: term.paidEndsAt,
+            paidDurationMonths: term.paidDurationMonths,
+            freeDurationMonths: term.freeDurationMonths,
+            totalDurationMonths: term.totalDurationMonths,
+          },
+        });
+        subId = createdSub.id;
+      }
 
-    await prisma.tenant.update({
-      where: { id: tenantId },
-      data: {
-        licenseLimit: newLimit,
-        planEndsAt: effectiveEndsAt,
-      },
-    });
-
-    // If an active subscription exists, expand its seat capacity; otherwise create one co-terminating with the annual cycle
-    const activeSub = tenant.subscriptions?.[0];
-    if (activeSub) {
-      await prisma.subscription.update({
-        where: { id: activeSub.id },
-        data: {
-          seatCount: newLimit,
-          packageName: `${newLimit} Licenses (Annual)`,
-        },
-      });
-    } else {
-      await prisma.subscription.create({
-        data: {
-          tenantId,
-          packageName: `${newLimit} Licenses (Annual)`,
-          seatCount: newLimit,
-          state: 'ACTIVE',
-          startsAt: term.startsAt,
-          endsAt: effectiveEndsAt,
-        },
-      });
-    }
-
-    const stats = await getLicenseStats(tenantId);
-
-    // Commercial Invoice Record (Audit & Accounting for Finance)
-    let generatedInvoiceNumber = null;
-    try {
-      const invCount = await prisma.invoice.count();
-      const invoiceNumber = `INV-${new Date().getFullYear()}-${String(invCount + 1).padStart(5, '0')}`;
-      const effectiveUnitPrice = targetRequest?.unitPrice
-        ? Number(targetRequest.unitPrice)
-        : (totalPaid ? Math.round((totalPaid / (additionalSeats * 1.18)) * 100) / 100 : annualUnitPrice);
-      const subtotal = Math.round(additionalSeats * effectiveUnitPrice * 100) / 100;
-      const gst = Math.round(subtotal * 0.18 * 100) / 100;
-      const total = totalPaid || (subtotal + gst);
       const validMethod = ['UPI', 'CHEQUE', 'BANK_TRANSFER'].includes(paymentMethod)
         ? paymentMethod
         : 'ONLINE';
 
-      const activeTpl = await defaultTemplateVersion();
-      const inv = await prisma.invoice.create({
-        data: {
-          invoiceNumber,
-          tenantId,
-          templateVersionId: activeTpl?.id || null,
-          state: 'PAID',
-          billToName: tenant.companyName || 'Corporate Client',
-          billToGstin: tenant.registration?.gstin || null,
-          billToAddress: tenant.gstAddress || tenant.registration?.gstAddress || null,
-          billToEmail: req.user.email,
-          city: tenant.city || null,
-          bdmName: tenant.bdmName || null,
-          issuedAt: now,
-          dueAt: now,
-          currency: 'INR',
-          quantity: additionalSeats,
-          unitPrice: effectiveUnitPrice,
-          subtotalAmount: subtotal,
-          gstRate: 0.18,
-          gstAmount: gst,
-          totalAmount: total,
-          amountPaid: total,
-          notes: `Employee license expansion (+${additionalSeats} seats pro-rata for ${remainingMonths}/12 months). Payment Ref: ${paymentRef || targetRequest?.paymentRef || 'N/A'}`,
-          payments: {
-            create: {
-              amount: total,
-              method: validMethod,
-              reference: paymentRef || targetRequest?.paymentRef || `TXN-${Date.now().toString(36).toUpperCase()}`,
-              recordedById: req.user.id,
-              receivedAt: now,
-              tenantId,
-            },
+      const activeTpl = await defaultTemplateVersion(tx);
+      const inv = await withInvoiceNumber(
+        (invoiceNumber) => tx.invoice.create({
+          data: {
+            invoiceNumber,
+            tenantId,
+            subscriptionId: subId,
+            templateVersionId: activeTpl?.id || null,
+            state: 'PAID',
+            billToName: tenant.companyName || 'Corporate Client',
+            billToGstin: tenant.registration?.gstin || null,
+            billToAddress: tenant.gstAddress || tenant.registration?.gstAddress || null,
+            billToEmail: req.user.email,
+            city: tenant.city || null,
+            bdmName: tenant.bdmName || null,
+            issuedAt: now,
+            dueAt: now,
+            paymentDate: now,
+            currency: 'INR',
+            quantity: additionalSeats,
+            unitPrice: pricing.proRataUnitPrice,
+            subtotalAmount: subtotal,
+            creditRedeemed: creditToRedeem,
+            gstRate: pricing.taxRate,
+            gstAmount: gst,
+            totalAmount: netPayable,
+            amountPaid: netPayable,
+            notes: `Employee license expansion (+${additionalSeats} seats, ${remainingDays} remaining days until ${expiryIso}${promoNote}). ${creditToRedeem > 0 ? `Wallet credit redeemed: ₹${creditToRedeem.toFixed(2)}. ` : ''}Payment Ref: ${effectiveRef}`,
+            ...(netPayable > 0
+              ? {
+                  payments: {
+                    create: {
+                      amount: netPayable,
+                      method: validMethod,
+                      reference: effectiveRef,
+                      recordedById: req.user.id,
+                      receivedAt: now,
+                      tenantId,
+                    },
+                  },
+                }
+              : {}),
           },
+        }),
+        { client: tx, at: now }
+      );
+
+      if (creditToRedeem > 0) {
+        await tx.walletTransaction.create({
+          data: {
+            tenantId,
+            type: 'LICENSE_PURCHASE_REDEMPTION',
+            amount: -creditToRedeem,
+            balanceAfter: newCreditBalance,
+            description: `Wallet credit redeemed against Add-on License Invoice ${inv.invoiceNumber}`,
+            referenceId: inv.id,
+            createdById: req.user.id,
+          },
+        });
+      }
+
+      await tx.platformAuditLog.create({
+        data: {
+          actorId: req.user.id,
+          action: 'LICENSE_PURCHASED',
+          targetType: 'Tenant',
+          targetId: tenantId,
+          tenantId,
+          beforeValue: { licenseLimit: tenant.licenseLimit, creditBalance: availableCredit },
+          afterValue: { licenseLimit: newLimit, addedSeats: additionalSeats, invoiceNumber: inv.invoiceNumber, creditRedeemed: creditToRedeem, netPayable, creditBalance: newCreditBalance, paymentRef: effectiveRef },
+          reason: notes || targetRequest?.reason || 'License purchase',
         },
       });
-      generatedInvoiceNumber = inv.invoiceNumber;
-    } catch (invErr) {
-      console.warn('[payAndAddLicenses] Invoice creation note:', invErr.message);
-    }
 
-    // Notify CEO, Finance, and HR
+      return {
+        additionalSeats,
+        grossTotal,
+        creditRedeemed: creditToRedeem,
+        totalPaid: netPayable,
+        newWalletBalance: newCreditBalance,
+        newLimit,
+        targetRequest,
+        generatedInvoiceNumber: inv.invoiceNumber,
+      };
+    });
+
+    const stats = await getLicenseStats(tenantId);
+
     await notifyLicensingActivity({
       tenantId,
       actor: req.user,
       action: 'PURCHASED',
-      seats: additionalSeats,
-      totalAmount: totalPaid,
-      paymentMethod,
-      paymentRef: paymentRef || targetRequest?.paymentRef || generatedInvoiceNumber,
-      reason: notes || targetRequest?.reason,
-      requestId: targetRequest?.id,
-      newCapacity: newLimit,
+      seats: txOutcome.additionalSeats,
+      totalAmount: txOutcome.totalPaid,
+      paymentMethod: hasRazorpayProof ? 'ONLINE' : paymentMethod,
+      paymentRef: effectiveRef,
+      reason: notes || txOutcome.targetRequest?.reason,
+      requestId: txOutcome.targetRequest?.id,
+      newCapacity: txOutcome.newLimit,
     });
 
-    // Broadcast license capacity update via WebSocket
     emitToTenant(tenantId, 'LICENSE_CAPACITY_UPDATED', {
       licenseStats: stats,
-      message: `Tenant license capacity increased by ${additionalSeats} seat(s) after verified payment.`,
+      message: `Tenant license capacity increased by ${txOutcome.additionalSeats} seat(s).`,
+    });
+
+    if (txOutcome.creditRedeemed > 0) {
+      emitToTenant(tenantId, 'WALLET_BALANCE_UPDATED', {
+        creditBalance: txOutcome.newWalletBalance,
+      });
+    }
+
+    res.json({
+      message: `Payment confirmed! Successfully added ${txOutcome.additionalSeats} employee license seat(s).${txOutcome.creditRedeemed > 0 ? ` ₹${txOutcome.creditRedeemed.toLocaleString('en-IN')} wallet credit applied.` : ''} New capacity is ${txOutcome.newLimit}.`,
+      newCapacity: txOutcome.newLimit,
+      addedSeats: txOutcome.additionalSeats,
+      licenseStats: stats,
+      paymentRef: effectiveRef,
+      invoiceNumber: txOutcome.generatedInvoiceNumber,
+      grossTotal: txOutcome.grossTotal,
+      creditRedeemed: txOutcome.creditRedeemed,
+      netPayable: txOutcome.totalPaid,
+      totalPaid: txOutcome.totalPaid,
+      newWalletBalance: txOutcome.newWalletBalance,
+    });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message });
+    }
+    next(err);
+  }
+}
+
+/**
+ * POST /api/employees/approve-license-request
+ * Allows Finance / Leadership to formally approve an HR license request prior to payment settlement.
+ * Does NOT allocate seats yet — seat activation happens only once payment is verified.
+ */
+export async function approveLicenseRequest(req, res, next) {
+  try {
+    const tenantId = req.tenantId;
+    const { requestId, approvalNote } = req.body || {};
+
+    if (!requestId) {
+      return res.status(400).json({ error: 'requestId is required.' });
+    }
+
+    const targetRequest = await prisma.licenseRequest.findUnique({
+      where: { id: requestId },
+      include: { requestedBy: { select: { id: true, name: true, email: true, role: true } } },
+    });
+
+    if (!targetRequest || targetRequest.tenantId !== tenantId) {
+      return res.status(404).json({ error: 'License request not found.' });
+    }
+    if (targetRequest.status === 'PAID') {
+      return res.status(409).json({ error: 'This license request has already been paid and activated.' });
+    }
+    if (['REJECTED', 'CANCELLED'].includes(targetRequest.status)) {
+      return res.status(400).json({ error: `Cannot approve a ${targetRequest.status.toLowerCase()} request.` });
+    }
+
+    const now = new Date();
+    const term = await getLicenseTerm(tenantId, { now });
+    const pricing = calculateDailyProRataLicensePrice({
+      annualUnitPrice: term.annualUnitPrice,
+      remainingDays: term.remainingDays,
+      seats: targetRequest.seats,
+      taxRate: term.gstRate,
+    });
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const reqRow = await tx.licenseRequest.update({
+        where: { id: requestId },
+        data: {
+          status: 'APPROVED',
+          unitPrice: pricing.proRataUnitPrice,
+          taxRate: pricing.taxRate,
+          taxAmount: pricing.taxAmount,
+          totalAmount: pricing.totalAmount,
+        },
+        include: {
+          requestedBy: { select: { id: true, name: true, email: true, role: true } },
+        },
+      });
+
+      await tx.platformAuditLog.create({
+        data: {
+          actorId: req.user.id,
+          action: 'LICENSE_REQUEST_APPROVED',
+          targetType: 'LicenseRequest',
+          targetId: requestId,
+          tenantId,
+          beforeValue: { status: targetRequest.status, totalAmount: Number(targetRequest.totalAmount) },
+          afterValue: { status: 'APPROVED', seats: targetRequest.seats, remainingDays: term.remainingDays, totalAmount: pricing.totalAmount },
+          reason: approvalNote || 'Approved by Finance (awaiting payment)',
+        },
+      });
+
+      return reqRow;
+    });
+
+    await notifyLicensingActivity({
+      tenantId,
+      actor: req.user,
+      action: 'APPROVED',
+      seats: targetRequest.seats,
+      totalAmount: pricing.totalAmount,
+      reason: approvalNote || targetRequest.reason,
+      requestId: targetRequest.id,
+    });
+
+    emitToTenant(tenantId, 'LICENSE_REQUEST_UPDATED', {
+      request: updated,
+      message: `License request for ${targetRequest.seats} seats approved by Finance. Awaiting payment verification to activate.`,
     });
 
     res.json({
-      message: `Payment confirmed! Successfully purchased and added ${additionalSeats} employee license seat(s). New capacity is ${newLimit}. CEO, Finance, and HR have been notified.`,
-      newCapacity: newLimit,
-      addedSeats: additionalSeats,
-      licenseStats: stats,
-      paymentRef: paymentRef || targetRequest?.paymentRef || generatedInvoiceNumber,
-      invoiceNumber: generatedInvoiceNumber,
-      totalPaid,
+      message: `Approved license request for ${targetRequest.seats} seat(s). Proceed to payment to activate seats.`,
+      request: updated,
+      pricing,
     });
   } catch (err) {
     next(err);
@@ -1518,7 +2240,7 @@ export async function payAndAddLicenses(req, res, next) {
 export async function rejectLicenseRequest(req, res, next) {
   try {
     const tenantId = req.tenantId;
-    const { requestId, rejectionReason } = req.body;
+    const { requestId, rejectionReason } = req.body || {};
 
     const targetRequest = await prisma.licenseRequest.findUnique({
       where: { id: requestId },
@@ -1532,13 +2254,33 @@ export async function rejectLicenseRequest(req, res, next) {
     if (targetRequest.status === 'PAID') {
       return res.status(400).json({ error: 'Cannot reject an already paid license request.' });
     }
+    if (targetRequest.status === 'REJECTED') {
+      return res.status(409).json({ error: 'This license request has already been declined.' });
+    }
 
-    const updated = await prisma.licenseRequest.update({
-      where: { id: requestId },
-      data: {
-        status: 'REJECTED',
-        rejectionReason: rejectionReason || 'Declined by Finance department.',
-      },
+    const updated = await prisma.$transaction(async (tx) => {
+      const reqRow = await tx.licenseRequest.update({
+        where: { id: requestId },
+        data: {
+          status: 'REJECTED',
+          rejectionReason: rejectionReason || 'Declined by Finance department.',
+        },
+      });
+
+      await tx.platformAuditLog.create({
+        data: {
+          actorId: req.user.id,
+          action: 'LICENSE_REQUEST_REJECTED',
+          targetType: 'LicenseRequest',
+          targetId: requestId,
+          tenantId,
+          beforeValue: { status: targetRequest.status },
+          afterValue: { status: 'REJECTED', seats: targetRequest.seats },
+          reason: rejectionReason || 'Declined by Finance department.',
+        },
+      });
+
+      return reqRow;
     });
 
     await notifyLicensingActivity({
@@ -2594,6 +3336,10 @@ export async function exitEmployee(req, res, next) {
 
     // Return updated license stats so the frontend can refresh metrics instantly
     const licenseStats = await getLicenseStats(tenantId);
+    emitToTenant(tenantId, 'LICENSE_CAPACITY_UPDATED', {
+      licenseStats,
+      message: `${tenantUser.name} offboarded (${licenseStats.activeEmployees}/${licenseStats.totalCapacity} licenses assigned).`,
+    });
 
     res.json({
       message: `${tenantUser.name} has been offboarded successfully`,
@@ -2654,6 +3400,10 @@ export async function reactivateEmployee(req, res, next) {
     });
 
     const licenseStats = await getLicenseStats(tenantId);
+    emitToTenant(tenantId, 'LICENSE_CAPACITY_UPDATED', {
+      licenseStats,
+      message: `${tenantUser.name} reactivated (${licenseStats.activeEmployees}/${licenseStats.totalCapacity} licenses assigned).`,
+    });
     checkAndNotifyLowLicenseCapacity(tenantId).catch((err) =>
       console.warn('[LICENSE] Low capacity check failed:', err.message)
     );
@@ -2709,6 +3459,11 @@ export async function deleteEmployee(req, res, next) {
     ]);
 
     const licenseStats = await getLicenseStats(tenantId);
+    emitToTenant(tenantId, 'employee_status_updated', { id, status: 'EXITED' });
+    emitToTenant(tenantId, 'LICENSE_CAPACITY_UPDATED', {
+      licenseStats,
+      message: `Employee deactivated (${licenseStats.activeEmployees}/${licenseStats.totalCapacity} licenses assigned).`,
+    });
     res.json({ success: true, message: 'Employee deactivated successfully', licenseStats });
   } catch (err) {
     next(err);
@@ -2739,19 +3494,11 @@ export async function restoreExEmployee(req, res, next) {
     const tenantId = req.tenantId;
     console.log('[RESTORE] Parsed ID:', id, '| tenantId:', tenantId);
 
-    // 1. Find the ex-employee registry record with flexible fallbacks
+    // 1. Find the ex-employee registry record strictly within this tenant
     let exRecord = await prisma.exEmployeeRecord.findFirst({
       where: { id, tenantId, isDeleted: false },
       select: { id: true, email: true, firstName: true, lastName: true, designation: true, department: true },
     });
-
-    if (!exRecord) {
-      console.log('[RESTORE] ExEmployeeRecord not found by tenant, trying without tenant filter...');
-      exRecord = await prisma.exEmployeeRecord.findFirst({
-        where: { id, isDeleted: false },
-        select: { id: true, email: true, firstName: true, lastName: true, designation: true, department: true },
-      });
-    }
 
     if (!exRecord) {
       console.log('[RESTORE] ExEmployeeRecord not found, checking TenantUser by ID or email...');
@@ -2892,6 +3639,10 @@ export async function restoreExEmployee(req, res, next) {
     }).catch((err) => console.warn('[RESTORE] Failed to send restore email:', err.message));
 
     const licenseStats = await getLicenseStats(tenantId);
+    emitToTenant(tenantId, 'LICENSE_CAPACITY_UPDATED', {
+      licenseStats,
+      message: `${restoredName} restored (${licenseStats.activeEmployees}/${licenseStats.totalCapacity} licenses assigned).`,
+    });
     checkAndNotifyLowLicenseCapacity(tenantId).catch((err) =>
       console.warn('[LICENSE] Low capacity check failed:', err.message)
     );
@@ -3060,6 +3811,10 @@ export async function verifyEmployee(req, res, next) {
       where: { id },
       data: {
         status: 'ACTIVE',
+        isVerified: true,
+        verificationStatus: 'VERIFIED',
+        verifiedAt: new Date(),
+        verifiedBy: req.user.id,
       },
     });
 
@@ -3168,14 +3923,85 @@ export async function getRetractionQuote(req, res, next) {
 export async function retractLicenses(req, res, next) {
   try {
     const tenantId = req.tenantId;
-    const { seats, reason } = req.body;
+    const { seats, reason, idempotencyKey } = req.body;
     const result = await retractUnusedLicenses({
       tenantId,
       seatsToRetract: seats,
       actor: req.user,
       reason,
+      idempotencyKey,
     });
     res.json(result);
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * POST /api/employees/release-license
+ * Releases either an active/invited employee's license (making it available for reassignment or converting to wallet)
+ * or purchased unused capacity into wallet credit, enforcing annual release limits and full audit logging.
+ */
+export async function releaseLicenseHandler(req, res, next) {
+  try {
+    const tenantId = req.tenantId;
+    const parsed = releaseLicenseSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues?.[0]?.message || 'Validation failed', details: parsed.error.issues });
+    }
+
+    const { mode, employeeId, employeeIds, seats, reason, idempotencyKey } = parsed.data;
+    if (mode === 'CAPACITY_WALLET_CREDIT') {
+      const result = await retractUnusedLicenses({
+        tenantId,
+        seatsToRetract: seats || 1,
+        actor: req.user,
+        reason,
+        idempotencyKey,
+      });
+      return res.json(result);
+    }
+
+    const targetEmployeeIds = Array.isArray(employeeIds) && employeeIds.length > 0
+      ? employeeIds
+      : (employeeId ? [employeeId] : []);
+
+    const result = targetEmployeeIds.length === 1 && !employeeIds?.length
+      ? await releaseEmployeeLicense({
+          tenantId,
+          employeeId: targetEmployeeIds[0],
+          mode,
+          reason,
+          actor: req.user,
+          idempotencyKey,
+        })
+      : await releaseMultipleEmployeeLicenses({
+          tenantId,
+          employeeIds: targetEmployeeIds,
+          mode,
+          reason,
+          actor: req.user,
+          idempotencyKey,
+        });
+    return res.json(result);
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * GET /api/employees/released-licenses
+ * Lists complete license release history along with annual release stats & dynamic policy.
+ */
+export async function listReleasedLicensesHandler(req, res, next) {
+  try {
+    const { year, type, search } = req.query || {};
+    const data = await listTenantLicenseReleases(req.tenantId, {
+      year,
+      releaseType: type,
+      search,
+    });
+    res.json(data);
   } catch (err) {
     next(err);
   }
@@ -3196,39 +4022,31 @@ export async function getWalletSummary(req, res, next) {
 }
 
 /**
- * POST /api/employees/renew-subscription
- * Allows Finance / Leadership to process annual renewal, automatically applying available
- * wallet credit balance towards the renewal bill.
+ * POST /api/employees/renew-order
+ * Calculates annual renewal total (after wallet credit deduction) and creates Razorpay order if payable > 0.
  */
-export async function renewTenantSubscription(req, res, next) {
+export async function createTenantRenewalOrder(req, res, next) {
   try {
     const tenantId = req.tenantId;
-    const { paymentMethod = 'ONLINE', paymentRef, notes } = req.body;
+    const { useWalletCredit = true } = req.body || {};
     const now = new Date();
 
-    const tenant = await prisma.tenant.findUnique({
-      where: { id: tenantId },
-      include: {
-        registration: { select: { gstin: true, gstAddress: true, email: true } },
-        subscriptions: {
-          where: { state: 'ACTIVE' },
-          orderBy: { startsAt: 'desc' },
-          take: 1,
-        },
-      },
-    });
+    const [policy, tenant, activeCount] = await Promise.all([
+      getTenantReleasePolicy(tenantId),
+      prisma.tenant.findUnique({
+        where: { id: tenantId },
+        select: { licenseLimit: true, creditBalance: true, planEndsAt: true },
+      }),
+      prisma.tenantUser.count({
+        where: { tenantId, isDeleted: false, status: { in: ['ACTIVE', 'INVITED'] } },
+      }),
+    ]);
 
     if (!tenant) {
       return res.status(404).json({ error: 'Tenant not found.' });
     }
 
-    const activeCount = await prisma.tenantUser.count({
-      where: { tenantId, isDeleted: false, status: { in: ['ACTIVE', 'INVITED'] } },
-    });
-
-    const activeSub = tenant.subscriptions?.[0] || null;
     const seatCount = Math.max(tenant.licenseLimit || 10, activeCount);
-    // Renew at the price of the term being renewed; wallet credit is applied below.
     const { annualUnitPrice } = await getLicenseTerm(tenantId, { now });
     const subtotal = round2(seatCount * annualUnitPrice);
     const gstRate = 0.18;
@@ -3236,19 +4054,192 @@ export async function renewTenantSubscription(req, res, next) {
     const grossTotal = round2(subtotal + gstAmount);
 
     const availableCredit = Number(tenant.creditBalance || 0);
-    const creditToRedeem = Math.min(availableCredit, grossTotal);
+    const creditToRedeem = (useWalletCredit && policy.allowWalletRenewalRedemption)
+      ? round2(Math.min(availableCredit, grossTotal))
+      : 0;
     const netPayable = round2(grossTotal - creditToRedeem);
-    const newCreditBalance = round2(availableCredit - creditToRedeem);
 
-    // Calculate new start and end dates (12 months extension)
-    const currentEnd = activeSub?.endsAt || tenant.planEndsAt;
-    const startsAt = (currentEnd && new Date(currentEnd) > now) ? new Date(currentEnd) : now;
-    const endsAt = addMonths(startsAt, 12);
+    if (netPayable <= 0) {
+      return res.json({
+        onlinePaymentAvailable: false,
+        fullyCoveredByWallet: true,
+        seatCount,
+        annualUnitPrice,
+        subtotal,
+        gstAmount,
+        grossTotal,
+        creditToRedeem,
+        netPayable: 0,
+        availableCredit,
+      });
+    }
 
-    let generatedInvoiceNumber = null;
-    let invRecord = null;
+    if (!onlinePaymentConfigured()) {
+      return res.json({
+        onlinePaymentAvailable: false,
+        seatCount,
+        annualUnitPrice,
+        subtotal,
+        gstAmount,
+        grossTotal,
+        creditToRedeem,
+        netPayable,
+        availableCredit,
+      });
+    }
 
-    await prisma.$transaction(async (tx) => {
+    const rzp = getRazorpayClient();
+    const amountPaise = Math.max(100, Math.round(netPayable * 100));
+    const order = await rzp.orders.create({
+      amount: amountPaise,
+      currency: 'INR',
+      receipt: `ren_${tenantId.slice(-8)}_${Date.now()}`,
+      notes: {
+        type: 'TENANT_SUBSCRIPTION_RENEWAL',
+        tenantId,
+        userId: req.user.id,
+        seatCount: String(seatCount),
+        creditToRedeem: String(creditToRedeem),
+      },
+    });
+
+    return res.json({
+      onlinePaymentAvailable: true,
+      mode: env.razorpayKeyId.startsWith('rzp_test_') ? 'test' : 'live',
+      keyId: env.razorpayKeyId,
+      orderId: order.id,
+      amountPaise: order.amount,
+      currency: order.currency,
+      seatCount,
+      annualUnitPrice,
+      subtotal,
+      gstAmount,
+      grossTotal,
+      creditToRedeem,
+      netPayable,
+      availableCredit,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * POST /api/employees/renew-subscription
+ * Allows Finance / Leadership to process annual renewal, automatically applying available
+ * wallet credit balance towards the renewal bill and verifying Razorpay proof when provided.
+ */
+export async function renewTenantSubscription(req, res, next) {
+  try {
+    const tenantId = req.tenantId;
+    const {
+      paymentMethod = 'ONLINE',
+      paymentRef,
+      notes,
+      useWalletCredit = true,
+      isPaid,
+      razorpay_order_id,
+      razorpay_payment_id,
+      razorpay_signature,
+    } = req.body || {};
+    const now = new Date();
+
+    const hasRazorpayProof = Boolean(razorpay_order_id || razorpay_payment_id || razorpay_signature);
+    let verifiedOrder = null;
+    if (hasRazorpayProof) {
+      if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
+        return res.status(400).json({ error: 'Incomplete Razorpay payment verification payload.' });
+      }
+      if (!onlinePaymentConfigured()) {
+        return res.status(503).json({ error: 'Razorpay is not configured on this server.' });
+      }
+      const expectedSig = crypto
+        .createHmac('sha256', env.razorpayKeySecret)
+        .update(`${razorpay_order_id}|${razorpay_payment_id}`)
+        .digest('hex');
+      if (expectedSig !== razorpay_signature) {
+        return res.status(400).json({ error: 'Invalid payment signature. Renewal aborted.' });
+      }
+      const rzp = getRazorpayClient();
+      const order = await rzp.orders.fetch(razorpay_order_id);
+      if (!order || order.notes?.tenantId !== tenantId) {
+        return res.status(403).json({ error: 'Payment order does not belong to this organization.' });
+      }
+      if (order.status !== 'paid' && Number(order.amount_paid || 0) < Number(order.amount || 0)) {
+        const paymentObj = await rzp.payments.fetch(razorpay_payment_id);
+        if (!paymentObj || paymentObj.order_id !== razorpay_order_id || !['captured', 'authorized'].includes(paymentObj.status)) {
+          return res.status(400).json({ error: 'Payment has not completed capture in Razorpay.' });
+        }
+      }
+      verifiedOrder = order;
+    }
+
+    const effectiveRef = (razorpay_payment_id || paymentRef || '').trim();
+    if (effectiveRef) {
+      const existingPayment = await prisma.payment.findFirst({
+        where: { tenantId, reference: effectiveRef },
+        include: { invoice: true },
+      });
+      if (existingPayment) {
+        const stats = await getLicenseStats(tenantId);
+        return res.json({
+          success: true,
+          alreadyProcessed: true,
+          message: `Renewal payment ${effectiveRef} was already processed (Invoice ${existingPayment.invoice?.invoiceNumber || ''}).`,
+          invoiceNumber: existingPayment.invoice?.invoiceNumber || null,
+          licenseStats: stats,
+        });
+      }
+    }
+
+    const outcome = await prisma.$transaction(async (tx) => {
+      await tx.$queryRawUnsafe('SELECT "id" FROM "tenants" WHERE "id" = $1 FOR UPDATE', tenantId);
+
+      const [policy, tenant, activeCount] = await Promise.all([
+        getTenantReleasePolicy(tenantId, { client: tx }),
+        tx.tenant.findUnique({
+          where: { id: tenantId },
+          include: {
+            registration: { select: { gstin: true, gstAddress: true, email: true } },
+            subscriptions: {
+              where: { state: 'ACTIVE' },
+              orderBy: { startsAt: 'desc' },
+              take: 1,
+            },
+          },
+        }),
+        tx.tenantUser.count({
+          where: { tenantId, isDeleted: false, status: { in: ['ACTIVE', 'INVITED'] } },
+        }),
+      ]);
+
+      if (!tenant) {
+        throw Object.assign(new Error('Tenant not found.'), { statusCode: 404 });
+      }
+
+      const activeSub = tenant.subscriptions?.[0] || null;
+      const seatCount = Math.max(tenant.licenseLimit || 10, activeCount);
+      const { annualUnitPrice } = await getLicenseTerm(tenantId, { client: tx, now });
+      const subtotal = round2(seatCount * annualUnitPrice);
+      const gstRate = 0.18;
+      const gstAmount = round2(subtotal * gstRate);
+      const grossTotal = round2(subtotal + gstAmount);
+
+      const availableCredit = Number(tenant.creditBalance || 0);
+      const creditToRedeem = (useWalletCredit && policy.allowWalletRenewalRedemption)
+        ? round2(Math.min(availableCredit, grossTotal))
+        : 0;
+      const netPayable = round2(grossTotal - creditToRedeem);
+      const newCreditBalance = round2(availableCredit - creditToRedeem);
+
+      if (verifiedOrder && netPayable > 0 && Number(verifiedOrder.amount || 0) < Math.round(netPayable * 100) - 100) {
+        throw Object.assign(new Error('Paid Razorpay order amount does not match net renewal payable amount.'), { statusCode: 400 });
+      }
+
+      const currentEnd = activeSub?.endsAt || tenant.planEndsAt;
+      const startsAt = (currentEnd && new Date(currentEnd) > now) ? new Date(currentEnd) : now;
+      const endsAt = addMonths(startsAt, 12);
+
       // 1. Update tenant credit balance and planEndsAt
       await tx.tenant.update({
         where: { id: tenantId },
@@ -3279,42 +4270,43 @@ export async function renewTenantSubscription(req, res, next) {
         },
       });
 
-      // 3. Generate invoice
-      const invCount = await tx.invoice.count();
-      const invoiceNumber = `INV-${now.getFullYear()}-${String(invCount + 1).padStart(5, '0')}`;
-      generatedInvoiceNumber = invoiceNumber;
-
+      // 3. Generate invoice with unique financial-year invoice number
       const isFullyCovered = netPayable === 0;
+      const markPaid = Boolean(isPaid || hasRazorpayProof || (paymentRef && String(paymentRef).trim().length > 0));
       const activeTpl = await defaultTemplateVersion(tx);
 
-      invRecord = await tx.invoice.create({
-        data: {
-          invoiceNumber,
-          tenantId,
-          subscriptionId: renewedSub.id,
-          templateVersionId: activeTpl?.id || null,
-          state: isFullyCovered ? 'PAID' : 'ISSUED',
-          billToName: tenant.companyName || 'Corporate Client',
-          billToGstin: tenant.registration?.gstin || null,
-          billToAddress: tenant.gstAddress || tenant.registration?.gstAddress || null,
-          billToEmail: req.user.email,
-          city: tenant.city || null,
-          bdmName: tenant.bdmName || null,
-          issuedAt: now,
-          dueAt: now,
-          currency: 'INR',
-          quantity: seatCount,
-          unitPrice: annualUnitPrice,
-          subtotalAmount: subtotal,
-          discountAmount: 0,
-          creditRedeemed: creditToRedeem,
-          gstRate,
-          gstAmount,
-          totalAmount: netPayable,
-          amountPaid: isFullyCovered ? 0 : 0,
-          notes: `Annual Subscription Renewal (${seatCount} seats). ${creditToRedeem > 0 ? `Wallet credit redeemed: ₹${creditToRedeem.toFixed(2)}. ` : ''}${notes || ''}`,
-        },
-      });
+      const invRecord = await withInvoiceNumber(
+        (invoiceNumber) => tx.invoice.create({
+          data: {
+            invoiceNumber,
+            tenantId,
+            subscriptionId: renewedSub.id,
+            templateVersionId: activeTpl?.id || null,
+            state: (isFullyCovered || markPaid) ? 'PAID' : 'ISSUED',
+            billToName: tenant.companyName || 'Corporate Client',
+            billToGstin: tenant.registration?.gstin || null,
+            billToAddress: tenant.gstAddress || tenant.registration?.gstAddress || null,
+            billToEmail: req.user.email,
+            city: tenant.city || null,
+            bdmName: tenant.bdmName || null,
+            issuedAt: now,
+            dueAt: now,
+            paymentDate: (isFullyCovered || markPaid) ? now : null,
+            currency: 'INR',
+            quantity: seatCount,
+            unitPrice: annualUnitPrice,
+            subtotalAmount: subtotal,
+            discountAmount: 0,
+            creditRedeemed: creditToRedeem,
+            gstRate,
+            gstAmount,
+            totalAmount: netPayable,
+            amountPaid: (netPayable > 0 && markPaid) ? netPayable : 0,
+            notes: `Annual Subscription Renewal (${seatCount} seats). ${creditToRedeem > 0 ? `Wallet credit redeemed: ₹${creditToRedeem.toFixed(2)}. ` : ''}${notes || ''}`,
+          },
+        }),
+        { client: tx, at: now }
+      );
 
       // 4. Record wallet transaction if credit was redeemed
       if (creditToRedeem > 0) {
@@ -3324,62 +4316,71 @@ export async function renewTenantSubscription(req, res, next) {
             type: 'RENEWAL_REDEMPTION',
             amount: -creditToRedeem,
             balanceAfter: newCreditBalance,
-            description: `Wallet credit redeemed against Annual Renewal Invoice ${invoiceNumber}`,
+            description: `Wallet credit redeemed against Annual Renewal Invoice ${invRecord.invoiceNumber}`,
             referenceId: invRecord.id,
             createdById: req.user.id,
           },
         });
       }
 
-      // 5. If net payable > 0 and marked paid, record payment
-      if (netPayable > 0 && req.body.isPaid) {
-        await tx.invoice.update({
-          where: { id: invRecord.id },
-          data: {
-            state: 'PAID',
-            amountPaid: netPayable,
-          },
-        });
+      // 5. If net payable > 0 and marked/verified paid, record payment
+      const finalPaymentRef = effectiveRef || `RENEW-${Date.now().toString(36).toUpperCase()}`;
+      if (netPayable > 0 && markPaid) {
         await tx.payment.create({
           data: {
             invoiceId: invRecord.id,
             tenantId,
             amount: netPayable,
-            method: ['UPI', 'CHEQUE', 'BANK_TRANSFER'].includes(paymentMethod) ? paymentMethod : 'ONLINE',
-            reference: paymentRef || `RENEW-${Date.now().toString(36).toUpperCase()}`,
+            method: hasRazorpayProof
+              ? 'ONLINE'
+              : (['UPI', 'CHEQUE', 'BANK_TRANSFER'].includes(paymentMethod) ? paymentMethod : 'ONLINE'),
+            reference: finalPaymentRef,
             recordedById: req.user.id,
             receivedAt: now,
           },
         });
       }
+
+      return {
+        generatedInvoiceNumber: invRecord.invoiceNumber,
+        seatCount,
+        grossTotal,
+        creditToRedeem,
+        netPayable,
+        newCreditBalance,
+        endsAt,
+      };
     });
 
     const stats = await getLicenseStats(tenantId);
 
     emitToTenant(tenantId, 'LICENSE_CAPACITY_UPDATED', {
       licenseStats: stats,
-      message: `Annual subscription renewed for ${seatCount} seats until ${endsAt.toISOString().split('T')[0]}.`,
+      message: `Annual subscription renewed for ${outcome.seatCount} seats until ${outcome.endsAt.toISOString().split('T')[0]}.`,
     });
 
-    if (creditToRedeem > 0) {
+    if (outcome.creditToRedeem > 0) {
       emitToTenant(tenantId, 'WALLET_BALANCE_UPDATED', {
-        creditBalance: newCreditBalance,
+        creditBalance: outcome.newCreditBalance,
       });
     }
 
     res.json({
       success: true,
-      message: `Annual subscription successfully renewed for ${seatCount} seats until ${endsAt.toISOString().split('T')[0]}. ${creditToRedeem > 0 ? `₹${creditToRedeem.toLocaleString('en-IN')} wallet credit redeemed. ` : ''}Invoice ${generatedInvoiceNumber} generated.`,
-      invoiceNumber: generatedInvoiceNumber,
-      seatCount,
-      grossTotal,
-      creditRedeemed: creditToRedeem,
-      netPayable,
-      newWalletBalance: newCreditBalance,
-      renewalDate: endsAt,
+      message: `Annual subscription successfully renewed for ${outcome.seatCount} seats until ${outcome.endsAt.toISOString().split('T')[0]}. ${outcome.creditToRedeem > 0 ? `₹${outcome.creditToRedeem.toLocaleString('en-IN')} wallet credit redeemed. ` : ''}Invoice ${outcome.generatedInvoiceNumber} generated.`,
+      invoiceNumber: outcome.generatedInvoiceNumber,
+      seatCount: outcome.seatCount,
+      grossTotal: outcome.grossTotal,
+      creditRedeemed: outcome.creditToRedeem,
+      netPayable: outcome.netPayable,
+      newWalletBalance: outcome.newCreditBalance,
+      renewalDate: outcome.endsAt,
       licenseStats: stats,
     });
   } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message });
+    }
     next(err);
   }
 }

@@ -44,6 +44,27 @@ export const listEmployeesQuerySchema = z.object({
   search: z.string().max(200).optional(),
   role: z.enum(['SUPER_ADMIN', 'ADMIN', 'CMD', 'HR', 'FINANCE', 'MANAGER', 'EMPLOYEE', 'STUDENT', 'MENTOR']).optional(),
   status: z.enum(['INVITED', 'ACTIVE', 'EXITED']).optional(),
+  department: z.string().max(120).optional(),
+  empType: z.enum(['PERMANENT', 'CONTRACT', 'PROBATION', 'INTERN', 'PART_TIME']).optional(),
+  verificationStatus: z.enum(['ALL', 'PENDING_HR', 'VERIFIED', 'PENDING_SETUP', 'UNVERIFIED', 'PENDING_UEIBI']).optional(),
+  sortBy: z.enum(['name', 'employeeId', 'designation', 'department', 'joinDate', 'empType', 'status', 'createdAt']).optional(),
+  sortDir: z.enum(['asc', 'desc']).optional(),
+  page: z.coerce.number().int().min(1).max(1000).optional(),
+  limit: z.coerce.number().int().min(1).max(500).optional(),
+});
+
+export const releaseLicenseSchema = z.object({
+  mode: z.enum(['EMPLOYEE_REASSIGNMENT', 'EMPLOYEE_AND_WALLET', 'CAPACITY_WALLET_CREDIT']).default('EMPLOYEE_AND_WALLET'),
+  employeeId: z.string().min(1).optional().nullable(),
+  employeeIds: z.array(z.string().min(1)).max(200).optional(),
+  seats: z.coerce.number().int().min(1).max(10000).optional(),
+  reason: z.string().trim().min(3, 'Please provide a brief reason (minimum 3 characters).').max(500),
+  idempotencyKey: z.string().trim().max(120).optional(),
+});
+
+export const sendWelcomeEmailsSchema = z.object({
+  employeeIds: z.array(z.string().min(1)).min(1, 'Select at least one employee.').max(200),
+  allowResend: z.boolean().optional().default(true),
 });
 
 export const validateFieldSchema = z.object({
