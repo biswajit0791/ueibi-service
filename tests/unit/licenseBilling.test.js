@@ -4,6 +4,8 @@ import {
   resolveLicenseTerm,
   resolveAnnualUnitPrice,
   calculateProRataLicensePrice,
+  calculateDailyProRataLicensePrice,
+  calculateRemainingDays,
   DEFAULT_ANNUAL_UNIT_PRICE,
 } from '../../src/services/billing.service.js';
 
@@ -42,4 +44,32 @@ test('price comes from the term invoice, then the package, then the default', ()
   assert.equal(resolveAnnualUnitPrice({ invoiceUnitPrice: '999.00', packageUnitPrice: 799 }), 999);
   assert.equal(resolveAnnualUnitPrice({ invoiceUnitPrice: null, packageUnitPrice: '799.50' }), 799.5);
   assert.equal(resolveAnnualUnitPrice({}), DEFAULT_ANNUAL_UNIT_PRICE);
+});
+
+test('promotional free months extend expiry accurately (e.g. Jan 2027 + 12 mo + 2 promo = 1 Mar 2028) & daily pro-rata formula matches spec', () => {
+  const term = resolveLicenseTerm(
+    {
+      subscriptionStartsAt: d('2027-01-01T00:00:00.000Z'),
+      subscriptionEndsAt: d('2028-01-01T00:00:00.000Z'),
+      paidEndsAt: d('2028-01-01T00:00:00.000Z'),
+      paidDurationMonths: 12,
+      freeDurationMonths: 2,
+    },
+    d('2027-07-01T00:00:00.000Z')
+  );
+  assert.equal(term.endsAt.toISOString().slice(0, 10), '2028-03-01');
+  // Calendar days from 2027-07-01 to 2028-03-01 (2028 is leap year -> 31+31+30+31+30+31+31+29 = 244 days)
+  assert.equal(term.remainingDays, 244);
+  assert.equal(calculateRemainingDays(d('2028-03-01T00:00:00.000Z'), d('2027-01-01T00:00:00.000Z')), 425);
+
+  // Formula: Base = Seats * (Annual / 365) * RemainingDays; GST computed separately
+  const dailyPricing = calculateDailyProRataLicensePrice({
+    annualUnitPrice: 3650,
+    remainingDays: 100,
+    seats: 4,
+    taxRate: 0.18,
+  });
+  assert.equal(dailyPricing.subtotal, 4000); // 4 * (3650 / 365) * 100
+  assert.equal(dailyPricing.taxAmount, 720); // 4000 * 0.18
+  assert.equal(dailyPricing.totalAmount, 4720);
 });

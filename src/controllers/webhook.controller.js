@@ -105,21 +105,29 @@ export async function handleRazorpayWebhook(req, res) {
 
       if (invoice && invoice.state !== 'PAID' && invoice.state !== 'VOID') {
         await prisma.$transaction(async (tx) => {
+          // Avoid duplicate payment record on webhook retry
+          const dup = await tx.payment.findFirst({
+            where: { invoiceId: invoice.id, reference: paymentRef },
+            select: { id: true },
+          });
+          if (dup) return;
+
           // Record payment
           await tx.payment.create({
             data: {
               invoiceId: invoice.id,
               tenantId: invoice.tenantId,
               amount: amountInRupees,
-              method: 'RAZORPAY',
+              method: 'ONLINE',
               reference: paymentRef,
+              recordedById: notes.userId || 'RAZORPAY_WEBHOOK',
               receivedAt: new Date(),
               notes: `Auto-recorded via webhook for order ${orderId}`,
             },
           });
 
           const newAmountPaid = Number(invoice.amountPaid) + amountInRupees;
-          const isFullyPaid = newAmountPaid >= Number(invoice.totalAmount);
+          const isFullyPaid = newAmountPaid + 0.005 >= Number(invoice.totalAmount);
 
           // Update invoice state
           await tx.invoice.update({
@@ -127,6 +135,7 @@ export async function handleRazorpayWebhook(req, res) {
             data: {
               amountPaid: newAmountPaid,
               state: isFullyPaid ? 'PAID' : 'PARTIALLY_PAID',
+              paymentDate: new Date(),
             },
           });
         });
