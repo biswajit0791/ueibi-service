@@ -1078,6 +1078,20 @@ export async function onboardEmployee(req, res, next) {
       return res.status(403).json({ error: 'Exited employees cannot modify onboarding profile' });
     }
 
+    const callerRole = String(req.user.role || '').toUpperCase();
+    const bodyKeys = Object.keys(req.body || {});
+    const isPhotoOrPasswordOnly = bodyKeys.every((k) => ['profilePhoto', 'newPassword'].includes(k));
+    if (
+      (user.profileApproved || user.pageApprovals?.personal_info?.approved) &&
+      callerRole !== 'SUPER_ADMIN' &&
+      !isPhotoOrPasswordOnly
+    ) {
+      return res.status(403).json({
+        error: `Profile has already been approved by HR (${user.profileApprovedByName || 'HR'}). No further changes are allowed.`,
+        code: 'PROFILE_HR_LOCKED',
+      });
+    }
+
     // A first-time invited user must set a new secure password.
     // For already-active employees (e.g. uploaded via Excel or updating profile), new password is optional.
     const isFirstTimeSetup = user.status === 'INVITED' || user.mustChangePassword;
@@ -1104,7 +1118,7 @@ export async function onboardEmployee(req, res, next) {
           pan: pan ? pan.toUpperCase() : undefined,
           aadhaar: aadhaar || undefined,
           dob: dob ? new Date(dob) : undefined,
-          joinDate: joinDate ? new Date(joinDate) : undefined,
+          joinDate: user.joinDate ? undefined : (joinDate ? new Date(joinDate) : undefined),
           gender: gender || undefined,
           bloodGroup: bloodGroup || undefined,
           personalEmail: personalEmail || undefined,
