@@ -1903,6 +1903,24 @@ export async function getHierarchyVisibility(tenantId, caller = null) {
     } catch (e) {
       // Fallback cleanly to role defaults
     }
+
+    // Overlay per-user module visibility overrides configured via User Profile -> Access tab
+    try {
+      const callerRow = await prisma.tenantUser.findUnique({
+        where: { id: callerUserId },
+        select: { moduleVisibilityOverrides: true },
+      });
+      const overrides = callerRow?.moduleVisibilityOverrides;
+      if (overrides && typeof overrides === 'object' && !Array.isArray(overrides)) {
+        for (const [modKey, allowed] of Object.entries(overrides)) {
+          if (typeof allowed === 'boolean' && Object.prototype.hasOwnProperty.call(mySidebar, modKey)) {
+            mySidebar[modKey] = allowed;
+          }
+        }
+      }
+    } catch (e) {
+      // Fallback safely
+    }
   }
 
   return {
@@ -2069,6 +2087,24 @@ export async function getCallerSidebarVisibility(tenantId, user) {
       }
     } catch (e) {
       // Fallback
+    }
+
+    // Apply per-user page/module visibility overrides set via Profile -> Access tab
+    try {
+      const userOverrideRow = await prisma.tenantUser.findUnique({
+        where: { id: userId },
+        select: { moduleVisibilityOverrides: true },
+      });
+      const overrides = userOverrideRow?.moduleVisibilityOverrides;
+      if (overrides && typeof overrides === 'object' && !Array.isArray(overrides)) {
+        for (const [modKey, allowed] of Object.entries(overrides)) {
+          if (typeof allowed === 'boolean' && Object.prototype.hasOwnProperty.call(result, modKey)) {
+            result[modKey] = allowed;
+          }
+        }
+      }
+    } catch (e) {
+      // Fallback safely
     }
   }
 
