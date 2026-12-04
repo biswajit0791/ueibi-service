@@ -36,6 +36,8 @@ import {
   payAndAddLicenses,
   approveLicenseRequest,
   rejectLicenseRequest,
+  returnLicenseRequest,
+  resubmitLicenseRequest,
   getRetractionQuote,
   retractLicenses,
   releaseLicenseHandler,
@@ -62,20 +64,22 @@ router.get('/employees/export', requireAuth, requireTenant, checkModuleVisibilit
 router.patch('/employees/onboard', requireAuth, requireTenant, onboardEmployee);
 router.get('/employees', requireAuth, requireTenant, checkModuleVisibility('employee_records'), listEmployees);
 
-// License capacity management & request workflow
-router.get('/employees/license-requests', requireAuth, requireTenant, checkModuleVisibility('employee_records'), authorize('SUPER_ADMIN', 'ADMIN', 'HR', 'FINANCE', 'CMD'), listLicenseRequests);
+// License capacity management & request workflow (accessible via Employee Records or Payment Management)
+router.get('/employees/license-requests', requireAuth, requireTenant, checkModuleVisibility(['employee_records', 'payment_management']), authorizeRoleOrCapability(['SUPER_ADMIN', 'ADMIN', 'HR', 'FINANCE', 'CMD'], ['FINANCE']), listLicenseRequests);
 router.post('/employees/request-license', requireAuth, requireTenant, checkModuleVisibility('employee_records'), authorize('SUPER_ADMIN', 'ADMIN', 'HR', 'CMD'), requestTenantLicenses);
-router.post('/employees/license-order', requireAuth, requireTenant, checkModuleVisibility('employee_records'), authorize('SUPER_ADMIN', 'ADMIN', 'FINANCE', 'CMD'), createTenantLicenseOrder);
-router.post('/employees/pay-license', requireAuth, requireTenant, checkModuleVisibility('employee_records'), authorize('SUPER_ADMIN', 'ADMIN', 'FINANCE', 'CMD'), payAndAddLicenses);
-router.post('/employees/approve-license-request', requireAuth, requireTenant, checkModuleVisibility('employee_records'), authorize('SUPER_ADMIN', 'ADMIN', 'FINANCE', 'CMD'), approveLicenseRequest);
-router.post('/employees/reject-license-request', requireAuth, requireTenant, checkModuleVisibility('employee_records'), authorize('SUPER_ADMIN', 'ADMIN', 'FINANCE', 'CMD'), rejectLicenseRequest);
-router.post('/employees/add-license', requireAuth, requireTenant, checkModuleVisibility('employee_records'), authorize('SUPER_ADMIN', 'ADMIN', 'FINANCE', 'CMD'), addTenantLicenses);
+router.post('/employees/license-order', requireAuth, requireTenant, checkModuleVisibility(['employee_records', 'payment_management']), authorizeRoleOrCapability(['SUPER_ADMIN', 'ADMIN', 'FINANCE', 'CMD'], ['FINANCE']), createTenantLicenseOrder);
+router.post('/employees/pay-license', requireAuth, requireTenant, checkModuleVisibility(['employee_records', 'payment_management']), authorizeRoleOrCapability(['SUPER_ADMIN', 'ADMIN', 'FINANCE', 'CMD'], ['FINANCE']), payAndAddLicenses);
+router.post('/employees/approve-license-request', requireAuth, requireTenant, checkModuleVisibility(['employee_records', 'payment_management']), authorizeRoleOrCapability(['SUPER_ADMIN', 'ADMIN', 'FINANCE', 'CMD'], ['FINANCE']), approveLicenseRequest);
+router.post('/employees/reject-license-request', requireAuth, requireTenant, checkModuleVisibility(['employee_records', 'payment_management']), authorizeRoleOrCapability(['SUPER_ADMIN', 'ADMIN', 'FINANCE', 'CMD'], ['FINANCE']), rejectLicenseRequest);
+router.post('/employees/return-license-request', requireAuth, requireTenant, checkModuleVisibility(['employee_records', 'payment_management']), authorizeRoleOrCapability(['SUPER_ADMIN', 'ADMIN', 'FINANCE', 'CMD'], ['FINANCE']), returnLicenseRequest);
+router.post('/employees/resubmit-license-request', requireAuth, requireTenant, checkModuleVisibility('employee_records'), authorize('SUPER_ADMIN', 'ADMIN', 'HR', 'CMD'), resubmitLicenseRequest);
+router.post('/employees/add-license', requireAuth, requireTenant, checkModuleVisibility(['employee_records', 'payment_management']), authorizeRoleOrCapability(['SUPER_ADMIN', 'ADMIN', 'FINANCE', 'CMD'], ['FINANCE']), addTenantLicenses);
 // License Retraction, License Release Audit, Wallet Credit & Renewal Redemption
 router.get('/employees/license-retraction-quote', requireAuth, requireTenant, authorize('SUPER_ADMIN', 'ADMIN', 'FINANCE', 'CMD'), getRetractionQuote);
 router.post('/employees/retract-licenses', requireAuth, requireTenant, authorize('SUPER_ADMIN', 'ADMIN', 'FINANCE', 'CMD'), retractLicenses);
-router.get('/employees/released-licenses', requireAuth, requireTenant, checkModuleVisibility('employee_records'), authorize('SUPER_ADMIN', 'ADMIN', 'HR', 'FINANCE', 'CMD'), listReleasedLicensesHandler);
+router.get('/employees/released-licenses', requireAuth, requireTenant, checkModuleVisibility(['employee_records', 'payment_management']), authorizeRoleOrCapability(['SUPER_ADMIN', 'ADMIN', 'HR', 'FINANCE', 'CMD'], ['FINANCE']), listReleasedLicensesHandler);
 router.post('/employees/release-license', requireAuth, requireTenant, checkModuleVisibility('employee_records'), authorize('SUPER_ADMIN', 'ADMIN', 'HR', 'FINANCE', 'CMD'), releaseLicenseHandler);
-router.get('/employees/wallet', requireAuth, requireTenant, authorize('SUPER_ADMIN', 'ADMIN', 'HR', 'FINANCE', 'CMD'), getWalletSummary);
+router.get('/employees/wallet', requireAuth, requireTenant, authorizeRoleOrCapability(['SUPER_ADMIN', 'ADMIN', 'HR', 'FINANCE', 'CMD'], ['FINANCE']), getWalletSummary);
 router.post('/employees/renew-order', requireAuth, requireTenant, authorize('SUPER_ADMIN', 'ADMIN', 'FINANCE', 'CMD'), createTenantRenewalOrder);
 router.post('/employees/renew-subscription', requireAuth, requireTenant, authorize('SUPER_ADMIN', 'ADMIN', 'FINANCE', 'CMD'), renewTenantSubscription);
 

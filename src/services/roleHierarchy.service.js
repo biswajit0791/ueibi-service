@@ -831,6 +831,14 @@ export const SIDEBAR_MENU_CATALOG = [
     description: 'Workforce registry, statutory records, license allocation & invitations',
   },
   {
+    key: 'payment_management',
+    label: 'Payment Management',
+    category: 'WORKFORCE_ORG',
+    categoryLabel: 'Workforce & Organization',
+    path: '/uer/payment-management',
+    description: 'Review HR license purchase requests, approve/reject/return, wallet & payment settlement',
+  },
+  {
     key: 'role_hierarchy',
     label: 'Role Hierarchy',
     category: 'WORKFORCE_ORG',
@@ -997,6 +1005,7 @@ export const DEFAULT_SIDEBAR_VISIBILITY = {
     dashboard: true,
     hr_dashboard: true,
     employee_records: true,
+    payment_management: true,
     hub: true,
     messages: true,
     cxo_connect: true,
@@ -1026,6 +1035,7 @@ export const DEFAULT_SIDEBAR_VISIBILITY = {
     dashboard: true,
     hr_dashboard: true,
     employee_records: true,
+    payment_management: true,
     hub: true,
     messages: true,
     cxo_connect: true,
@@ -1055,6 +1065,7 @@ export const DEFAULT_SIDEBAR_VISIBILITY = {
     dashboard: true,
     hr_dashboard: true,
     employee_records: true,
+    payment_management: true,
     hub: true,
     messages: true,
     cxo_connect: true,
@@ -1084,6 +1095,7 @@ export const DEFAULT_SIDEBAR_VISIBILITY = {
     dashboard: true,
     hr_dashboard: true,
     employee_records: true,
+    payment_management: false,
     hub: true,
     messages: true,
     cxo_connect: true,
@@ -1113,6 +1125,7 @@ export const DEFAULT_SIDEBAR_VISIBILITY = {
     dashboard: true,
     hr_dashboard: false,
     employee_records: true,
+    payment_management: true,
     hub: true,
     messages: true,
     cxo_connect: true,
@@ -1142,6 +1155,7 @@ export const DEFAULT_SIDEBAR_VISIBILITY = {
     dashboard: true,
     hr_dashboard: false,
     employee_records: false,
+    payment_management: false,
     hub: true,
     messages: true,
     cxo_connect: true,
@@ -1171,6 +1185,7 @@ export const DEFAULT_SIDEBAR_VISIBILITY = {
     dashboard: true,
     hr_dashboard: false,
     employee_records: false,
+    payment_management: false,
     hub: true,
     messages: true,
     cxo_connect: true,
@@ -1200,6 +1215,7 @@ export const DEFAULT_SIDEBAR_VISIBILITY = {
     dashboard: true,
     hr_dashboard: false,
     employee_records: false,
+    payment_management: false,
     hub: true,
     messages: false,
     cxo_connect: false,
@@ -1229,6 +1245,7 @@ export const DEFAULT_SIDEBAR_VISIBILITY = {
     dashboard: true,
     hr_dashboard: false,
     employee_records: false,
+    payment_management: false,
     hub: true,
     messages: false,
     cxo_connect: false,
@@ -1855,7 +1872,11 @@ export async function getHierarchyVisibility(tenantId, caller = null) {
   let mySidebar = { ...(effectiveSidebar[callerRole] || DEFAULT_SIDEBAR_VISIBILITY[callerRole] || DEFAULT_SIDEBAR_VISIBILITY.EMPLOYEE) };
   let myVis = { ...(effectiveConfig[callerRole] || DEFAULT_HIERARCHY_VISIBILITY[callerRole] || DEFAULT_HIERARCHY_VISIBILITY.EMPLOYEE) };
 
-  // Overlay individual user-level permissions and access profile overrides onto caller visibility
+  // Overlay individual user-level permissions, FINANCE capability, and access profile overrides onto caller visibility
+  const callerCaps = Array.isArray(caller?.capabilities) ? caller.capabilities : [];
+  if (callerCaps.includes('FINANCE')) {
+    mySidebar.payment_management = true;
+  }
   const callerUserId = caller?.userId || caller?.id;
   if (callerUserId && callerRole !== 'SUPER_ADMIN') {
     try {
@@ -2021,6 +2042,11 @@ export async function getCallerSidebarVisibility(tenantId, user) {
     ...defaults,
     ...(stored || {}),
   };
+
+  const userCaps = Array.isArray(user.capabilities) ? user.capabilities : [];
+  if (userCaps.includes('FINANCE')) {
+    result.payment_management = true;
+  }
 
   const userId = user.userId || user.id;
   if (userId) {
