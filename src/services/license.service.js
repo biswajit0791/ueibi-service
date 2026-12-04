@@ -330,10 +330,10 @@ export async function getLicenseStats(tenantId) {
   const creditPct = policy.walletCreditRule === 'NONE'
     ? 0
     : Math.max(0, Math.min(100, Number(policy.walletCreditPercentage ?? 100))) / 100;
-  const effectiveRetractionUnitCredit = round2(proRataPricing.proRataUnitPrice * creditPct);
+  const effectiveRetractionUnitCredit = round2(dailyProRata.proRataUnitPrice * creditPct);
   const releasesUsed = Number(releaseAgg?._sum?.seatsReleased || 0);
-  const annualReleaseLimit = policy.annualReleaseLimit;
-  const releasesRemaining = Math.max(0, annualReleaseLimit - releasesUsed);
+  const annualReleaseLimit = null;
+  const releasesRemaining = null;
 
   return {
     totalCapacity,
@@ -360,6 +360,7 @@ export async function getLicenseStats(tenantId) {
       releasesRemaining,
       proRataUnitCredit: effectiveRetractionUnitCredit,
       remainingMonths,
+      remainingTotalMonths,
       daysRemaining: Math.max(0, remainingDays ?? 0),
       annualUnitPrice,
       gstRate,
@@ -588,6 +589,11 @@ export async function notifyLicensingActivity({
         if (isHr(u) || isCeo(u)) {
           title = `License Request Approved (+${seats} Seats)`;
           body = `Finance approved your request for ${seats} additional licenses (₹${formattedAmount}). Seats will be activated once payment is settled.`;
+        }
+      } else if (action === 'RETURNED') {
+        if (isHr(u) || isCeo(u)) {
+          title = `License Request Returned for Revision (${seats} Seats)`;
+          body = `Finance returned your request for ${seats} employee licenses for revision. Note: ${reason || 'Please review and update request details.'}`;
         }
       } else if (action === 'REJECTED') {
         if (isHr(u) || isCeo(u)) {
@@ -821,22 +827,6 @@ export async function retractUnusedLicenses({ tenantId, seatsToRetract, actor, r
       throw err;
     }
 
-    const releaseAgg = await tx.licenseRelease.aggregate({
-      where: { tenantId, calendarYear },
-      _sum: { seatsReleased: true },
-    });
-    const usedThisYear = Number(releaseAgg?._sum?.seatsReleased || 0);
-    if (usedThisYear + seats > policy.annualReleaseLimit) {
-      const remaining = Math.max(0, policy.annualReleaseLimit - usedThisYear);
-      const err = new Error(
-        `Annual license release limit reached (${usedThisYear} of ${policy.annualReleaseLimit} used in ${calendarYear}). You can release at most ${remaining} more license(s) this calendar year.`
-      );
-      err.statusCode = 400;
-      err.code = 'ANNUAL_RELEASE_LIMIT_EXCEEDED';
-      err.details = { usedThisYear, annualReleaseLimit: policy.annualReleaseLimit, remaining };
-      throw err;
-    }
-
     const tenant = await tx.tenant.findUnique({
       where: { id: tenantId },
       select: {
@@ -881,14 +871,20 @@ export async function retractUnusedLicenses({ tenantId, seatsToRetract, actor, r
     }
 
     const activeSub = tenant.subscriptions?.[0] || null;
-    const { remainingMonths, annualUnitPrice } = await getLicenseTerm(tenantId, { client: tx, now });
-    const grossProRataUnit = round2((annualUnitPrice * remainingMonths) / 12);
-    const releasedValue = round2(seats * grossProRataUnit);
+    const { remainingMonths, remainingDays, annualUnitPrice } = await getLicenseTerm(tenantId, { client: tx, now });
+    const dailyPricing = calculateDailyProRataLicensePrice({
+      annualUnitPrice,
+      remainingDays,
+      seats,
+      taxRate: 0,
+    });
+    const grossProRataUnit = dailyPricing.proRataUnitPrice;
+    const releasedValue = dailyPricing.subtotal;
     const creditPct = policy.walletCreditRule === 'NONE'
       ? 0
       : Math.max(0, Math.min(100, Number(policy.walletCreditPercentage ?? 100))) / 100;
     const unitCredit = round2(grossProRataUnit * creditPct);
-    const totalCreditAmount = round2(seats * unitCredit);
+    const totalCreditAmount = round2(releasedValue * creditPct);
 
     const newLimit = totalCapacity - seats;
     const currentBalance = Number(tenant.creditBalance || 0);
@@ -926,7 +922,7 @@ export async function retractUnusedLicenses({ tenantId, seatsToRetract, actor, r
           seatsRetracted: seats,
           unitCredit,
           remainingMonths,
-          description: reason?.trim() || `Released ${seats} purchased license(s) @ ₹${unitCredit}/seat (${remainingMonths}/12 mo pro-rata). Added to Wallet.`,
+          description: reason?.trim() || `Released ${seats} purchased license(s) @ ₹${unitCredit}/seat (${remainingDays} days remaining pro-rata). Added to Wallet.`,
           createdById: actor?.id || null,
         },
       });
@@ -1063,20 +1059,6 @@ export async function releaseEmployeeLicense({
       throw err;
     }
 
-    const releaseAgg = await tx.licenseRelease.aggregate({
-      where: { tenantId, calendarYear },
-      _sum: { seatsReleased: true },
-    });
-    const usedThisYear = Number(releaseAgg?._sum?.seatsReleased || 0);
-    if (usedThisYear + 1 > policy.annualReleaseLimit) {
-      const err = new Error(
-        `Annual license release limit reached (${usedThisYear} of ${policy.annualReleaseLimit} used in ${calendarYear}).`
-      );
-      err.statusCode = 400;
-      err.code = 'ANNUAL_RELEASE_LIMIT_EXCEEDED';
-      throw err;
-    }
-
     const employee = await tx.tenantUser.findFirst({
       where: { id: employeeId, tenantId },
       select: {
@@ -1118,8 +1100,14 @@ export async function releaseEmployeeLicense({
       },
     });
 
-    const { remainingMonths, annualUnitPrice } = await getLicenseTerm(tenantId, { client: tx, now });
-    const releasedValue = round2((annualUnitPrice * remainingMonths) / 12);
+    const { remainingMonths, remainingDays, annualUnitPrice } = await getLicenseTerm(tenantId, { client: tx, now });
+    const dailyPricing = calculateDailyProRataLicensePrice({
+      annualUnitPrice,
+      remainingDays,
+      seats: 1,
+      taxRate: 0,
+    });
+    const releasedValue = dailyPricing.subtotal;
 
     // 1. Re-route direct reports to departed employee's manager
     await tx.tenantUser.updateMany({
@@ -1185,7 +1173,7 @@ export async function releaseEmployeeLicense({
             seatsRetracted: 1,
             unitCredit: walletCredit,
             remainingMonths,
-            description: `Released ${employee.name}'s license (${reason?.trim() || 'Reassignment/Surrender'}) — pro-rata wallet credit (${remainingMonths}/12 mo).`,
+            description: `Released ${employee.name}'s license (${reason?.trim() || 'Reassignment/Surrender'}) — pro-rata wallet credit (${remainingDays} days remaining).`,
             createdById: actor?.id || null,
           },
         });
@@ -1343,21 +1331,6 @@ export async function releaseMultipleEmployeeLicenses({
       throw err;
     }
 
-    const releaseAgg = await tx.licenseRelease.aggregate({
-      where: { tenantId, calendarYear },
-      _sum: { seatsReleased: true },
-    });
-    const usedThisYear = Number(releaseAgg?._sum?.seatsReleased || 0);
-    if (usedThisYear + uniqueIds.length > policy.annualReleaseLimit) {
-      const remaining = Math.max(0, policy.annualReleaseLimit - usedThisYear);
-      const err = new Error(
-        `Annual license release limit exceeded (${usedThisYear} of ${policy.annualReleaseLimit} used in ${calendarYear}). Only ${remaining} release(s) remaining.`
-      );
-      err.statusCode = 400;
-      err.code = 'ANNUAL_RELEASE_LIMIT_EXCEEDED';
-      throw err;
-    }
-
     const employees = await tx.tenantUser.findMany({
       where: { id: { in: uniqueIds }, tenantId },
       select: { id: true, name: true, email: true, employeeId: true, status: true, isDeleted: true, managerId: true },
@@ -1391,13 +1364,25 @@ export async function releaseMultipleEmployeeLicenses({
       },
     });
 
-    const { remainingMonths, annualUnitPrice } = await getLicenseTerm(tenantId, { client: tx, now });
-    const unitReleasedValue = round2((annualUnitPrice * remainingMonths) / 12);
+    const { remainingMonths, remainingDays, annualUnitPrice } = await getLicenseTerm(tenantId, { client: tx, now });
+    const singleDailyPricing = calculateDailyProRataLicensePrice({
+      annualUnitPrice,
+      remainingDays,
+      seats: 1,
+      taxRate: 0,
+    });
+    const multiDailyPricing = calculateDailyProRataLicensePrice({
+      annualUnitPrice,
+      remainingDays,
+      seats: employees.length,
+      taxRate: 0,
+    });
+    const unitReleasedValue = singleDailyPricing.proRataUnitPrice;
     const creditPct = policy.walletCreditRule === 'NONE'
       ? 0
       : Math.max(0, Math.min(100, Number(policy.walletCreditPercentage ?? 100))) / 100;
     const unitWalletCredit = alsoConvertWallet ? round2(unitReleasedValue * creditPct) : 0;
-    const totalWalletCredit = round2(unitWalletCredit * employees.length);
+    const totalWalletCredit = alsoConvertWallet ? round2(multiDailyPricing.subtotal * creditPct) : 0;
 
     let newCreditBalance = Number(tenant?.creditBalance || 0);
     let newLimit = tenant?.licenseLimit ?? 0;
@@ -1452,7 +1437,7 @@ export async function releaseMultipleEmployeeLicenses({
           seatsRetracted: employees.length,
           unitCredit: unitWalletCredit,
           remainingMonths,
-          description: `Released ${employees.length} employee license(s) (${employees.map((e) => e.name).join(', ')}) — pro-rata wallet credit (${remainingMonths}/12 mo).`,
+          description: `Released ${employees.length} employee license(s) (${employees.map((e) => e.name).join(', ')}) — pro-rata wallet credit (${remainingDays} days remaining).`,
           createdById: actor?.id || null,
         },
       });

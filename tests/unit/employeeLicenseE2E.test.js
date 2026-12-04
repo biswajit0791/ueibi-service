@@ -211,7 +211,7 @@ test('1. License stats & dynamic release policy load from backend without hardco
   assert.equal(statsRes.json.activeEmployees, 3);
   assert.equal(statsRes.json.availableLicenses, 2);
   assert.equal(statsRes.json.releasesUsed, 0);
-  assert.equal(statsRes.json.annualReleaseLimit, 2);
+  assert.equal(statsRes.json.annualReleaseLimit, null);
   assert.equal(statsRes.json.licenseReleasePolicy.walletCreditPercentage, 80);
 });
 
@@ -293,7 +293,7 @@ test('4. Employee license release frees slot, prevents duplicate & honors idempo
   assert.equal(hist.json.items[0].status, 'AVAILABLE_FOR_REASSIGNMENT');
 });
 
-test('5. Purchased license release credits wallet atomically and enforces annual release limit', async () => {
+test('5. Purchased license release credits wallet atomically without annual cap and guards unused capacity', async () => {
   const res2 = await api('/employees/release-license', {
     method: 'POST',
     body: {
@@ -308,18 +308,18 @@ test('5. Purchased license release credits wallet atomically and enforces annual
   assert.ok(res2.json.walletBalance > 0);
   assert.equal(res2.json.licenseStats.releasesUsed, 2);
 
-  // Annual release limit (2 of 2) is now exhausted -> 3rd release must fail cleanly
+  // Exceeding available unused capacity (trying 10 when only 2 unused remain) must fail cleanly
   const limitBlocked = await api('/employees/release-license', {
     method: 'POST',
     body: {
       mode: 'CAPACITY_WALLET_CREDIT',
-      seats: 1,
-      reason: 'Should exceed annual limit',
+      seats: 10,
+      reason: 'Should exceed unused capacity',
       idempotencyKey: `e2e_limit_${Date.now()}`,
     },
   });
   assert.equal(limitBlocked.status, 400);
-  assert.match(limitBlocked.json.error, /Annual license release limit reached/i);
+  assert.match(limitBlocked.json.error, /unused license\(s\) available/i);
 });
 
 test('6. Add license idempotency & atomic renewal wallet credit redemption', async () => {
@@ -455,7 +455,32 @@ test('8. Multi-employee batch release, wallet transaction ledger, and add-on wal
   assert.ok(histAfter.json.items.some((r) => typeof r.originalAmount === 'number' && typeof r.proRataAdjustment === 'number'));
   assert.ok(Array.isArray(histAfter.json.walletTransactions) && histAfter.json.walletTransactions.length >= 1);
 
-  // Preview add-on order with wallet redemption applied
+  // 100% wallet-covered add-on order (1 seat <= credit from 2 released seats)
+  const fullWalletOrder = await api('/employees/license-order', {
+    method: 'POST',
+    body: { seats: 1, useWalletCredit: true },
+  });
+  assert.equal(fullWalletOrder.status, 200);
+  assert.equal(fullWalletOrder.json.fullyCoveredByWallet, true);
+  assert.equal(fullWalletOrder.json.netPayable, 0);
+
+  const fullWalletPay = await api('/employees/pay-license', {
+    method: 'POST',
+    body: {
+      seats: 1,
+      useWalletCredit: true,
+      paymentMethod: 'ONLINE',
+      paymentRef: `WALLET-FULL-${Date.now()}`,
+      reason: 'E2E 100% wallet-covered seat purchase',
+    },
+  });
+  assert.equal(fullWalletPay.status, 200);
+  assert.equal(fullWalletPay.json.netPayable, 0);
+  assert.ok(fullWalletPay.json.creditRedeemed > 0);
+  assert.ok(fullWalletPay.json.newWalletBalance < creditedWallet);
+  const walletAfterFull = fullWalletPay.json.newWalletBalance;
+
+  // Preview add-on order with partial wallet redemption applied
   const orderPreview = await api('/employees/license-order', {
     method: 'POST',
     body: { seats: 5, useWalletCredit: true },
@@ -464,7 +489,7 @@ test('8. Multi-employee batch release, wallet transaction ledger, and add-on wal
   assert.ok(orderPreview.json.creditToRedeem > 0);
   assert.ok(orderPreview.json.netPayable < orderPreview.json.totalAmount);
 
-  // Execute add-on license purchase redeeming wallet balance
+  // Execute add-on license purchase redeeming remaining wallet balance
   const addRef = `ADD-WALLET-${Date.now()}`;
   const purchaseRes = await api('/employees/pay-license', {
     method: 'POST',
@@ -478,13 +503,13 @@ test('8. Multi-employee batch release, wallet transaction ledger, and add-on wal
   });
   assert.equal(purchaseRes.status, 200);
   assert.ok(purchaseRes.json.creditRedeemed > 0);
-  assert.ok(purchaseRes.json.newWalletBalance < creditedWallet);
+  assert.ok(purchaseRes.json.newWalletBalance < walletAfterFull);
 
   const ledgerTx = await prisma.walletTransaction.findMany({
     where: { tenantId: testTenantId, type: 'LICENSE_PURCHASE_REDEMPTION' },
   });
-  assert.equal(ledgerTx.length, 1);
-  assert.ok(Number(ledgerTx[0].amount) < 0);
+  assert.equal(ledgerTx.length, 2);
+  assert.ok(ledgerTx.every((t) => Number(t.amount) < 0));
 });
 
 test('9. Renewal order quote endpoint and renewal paymentRef idempotency guard', async () => {
@@ -531,21 +556,55 @@ test('10. HR pro-rata license request -> Finance approve (without activating) ->
   });
   const tenantBefore = await prisma.tenant.findUnique({ where: { id: testTenantId } });
 
-  // HR submits request for 3 seats (frontend tamper amount 1 MUST be ignored by backend)
+  // HR submits request for 3 seats (frontend tamper amount 1 MUST be ignored by backend; wallet balance must NOT change yet)
   const reqRes = await api('/employees/request-license', {
     method: 'POST',
     body: {
       seats: 3,
       reason: 'Q1 Engineering hiring',
+      applyGst: true,
+      useWalletCredit: true,
       totalAmount: 1,
       subtotal: 1,
     },
   });
   assert.equal(reqRes.status, 200);
   const reqId = reqRes.json.request.id;
+  assert.match(reqRes.json.request.requestCode, /^LR-\d{4}-\d{3}$/);
   assert.equal(reqRes.json.request.status, 'PENDING_FINANCE_APPROVAL');
   assert.ok(Number(reqRes.json.request.totalAmount) > 100);
   assert.ok(reqRes.json.pricing.remainingDays > 0);
+  assert.equal(Number(reqRes.json.request.walletApplied), 0);
+
+  // Finance returns request to HR for revision
+  const retRes = await api('/employees/return-license-request', {
+    method: 'POST',
+    body: { requestId: reqId, returnReason: 'Please confirm Q1 headcount breakdown' },
+  });
+  assert.equal(retRes.status, 200);
+  assert.equal(retRes.json.request.status, 'RETURNED');
+
+  // Cannot pay a RETURNED request
+  const payReturnedBlocked = await api('/employees/pay-license', {
+    method: 'POST',
+    body: { requestId: reqId, paymentMethod: 'BANK_TRANSFER', paymentRef: `RET-${Date.now()}` },
+  });
+  assert.equal(payReturnedBlocked.status, 400);
+
+  // HR revises and resubmits
+  const resubRes = await api('/employees/resubmit-license-request', {
+    method: 'POST',
+    body: { requestId: reqId, seats: 3, reason: 'Q1 Engineering: 2 backend + 1 QA', applyGst: true, useWalletCredit: true },
+  });
+  assert.equal(resubRes.status, 200);
+  assert.equal(resubRes.json.request.status, 'PENDING_FINANCE_APPROVAL');
+
+  // Reject with empty reason must fail
+  const blankReject = await api('/employees/reject-license-request', {
+    method: 'POST',
+    body: { requestId: reqId, rejectionReason: '' },
+  });
+  assert.equal(blankReject.status, 400);
 
   // Finance approves request: status becomes APPROVED, audit log written, seats NOT incremented yet
   const approveRes = await api('/employees/approve-license-request', {
@@ -557,6 +616,7 @@ test('10. HR pro-rata license request -> Finance approve (without activating) ->
 
   const tenantMid = await prisma.tenant.findUnique({ where: { id: testTenantId } });
   assert.equal(tenantMid.licenseLimit, tenantBefore.licenseLimit);
+  assert.equal(Number(tenantMid.creditBalance), Number(tenantBefore.creditBalance));
 
   // Finance settles payment for approved request: seats activate & subscription expiry stays unchanged
   const payRef = `E2E-REQ-PAY-${Date.now()}`;
@@ -571,6 +631,13 @@ test('10. HR pro-rata license request -> Finance approve (without activating) ->
   const subAfter = await prisma.subscription.findUnique({ where: { id: subBefore.id } });
   assert.equal(subAfter.endsAt.toISOString(), subBefore.endsAt.toISOString());
   assert.equal(subAfter.seatCount, tenantBefore.licenseLimit + 3);
+
+  // Duplicate payment on PAID request with different ref must fail with 409
+  const dupReqPay = await api('/employees/pay-license', {
+    method: 'POST',
+    body: { requestId: reqId, paymentMethod: 'BANK_TRANSFER', paymentRef: `${payRef}-DUP` },
+  });
+  assert.equal(dupReqPay.status, 409);
 
   // Post-payment rejection or duplicate approval must be blocked cleanly
   const rejectPaid = await api('/employees/reject-license-request', {
@@ -673,8 +740,95 @@ test('11. Tenant license consumption counts unique CMD, Finance, HR & employee u
     assert.equal(delRes.status, 200);
     assert.equal(delRes.json.licenseStats.activeEmployees, 2);
     assert.equal(delRes.json.licenseStats.availableLicenses, 13);
+
+    // Verify FINANCE vs HR RBAC on Payment Management visibility and actions
+    const finUser = await prisma.tenantUser.create({
+      data: {
+        tenantId: isoTenant.id,
+        email: `fin-rbac-${tag}@${isoTenant.domainName}`,
+        passwordHash: pwHash,
+        name: 'Finance Officer',
+        role: 'FINANCE',
+        status: 'ACTIVE',
+        mustChangePassword: false,
+      },
+    });
+    const hrUser = await prisma.tenantUser.create({
+      data: {
+        tenantId: isoTenant.id,
+        email: `hr-rbac-${tag}@${isoTenant.domainName}`,
+        passwordHash: pwHash,
+        name: 'HR Officer',
+        role: 'HR',
+        status: 'ACTIVE',
+        mustChangePassword: false,
+      },
+    });
+    const finToken = signToken({ userId: finUser.id, tenantId: isoTenant.id, role: 'FINANCE' });
+    const hrToken = signToken({ userId: hrUser.id, tenantId: isoTenant.id, role: 'HR' });
+
+    const finVis = await api('/hierarchy/visibility', { token: finToken });
+    assert.equal(finVis.status, 200);
+    assert.equal(finVis.json.mySidebarVisibility.payment_management, true);
+
+    const hrVis = await api('/hierarchy/visibility', { token: hrToken });
+    assert.equal(hrVis.status, 200);
+    assert.equal(hrVis.json.mySidebarVisibility.payment_management, false);
+
+    // HR creates a purchase request; HR CANNOT approve, return, reject, or pay
+    const hrCreate = await api('/employees/request-license', {
+      method: 'POST',
+      token: hrToken,
+      body: { seats: 4, reason: 'RBAC E2E HR request' },
+    });
+    assert.equal(hrCreate.status, 200);
+    const rbacReqId = hrCreate.json.request.id;
+
+    const hrApproveBlocked = await api('/employees/approve-license-request', {
+      method: 'POST',
+      token: hrToken,
+      body: { requestId: rbacReqId },
+    });
+    assert.equal(hrApproveBlocked.status, 403);
+
+    const hrPayBlocked = await api('/employees/pay-license', {
+      method: 'POST',
+      token: hrToken,
+      body: { requestId: rbacReqId, paymentMethod: 'BANK_TRANSFER', paymentRef: `HR-BLK-${tag}` },
+    });
+    assert.equal(hrPayBlocked.status, 403);
+
+    // Finance can list all company requests, approve, and complete payment
+    const finList = await api('/employees/license-requests', { token: finToken });
+    assert.equal(finList.status, 200);
+    assert.ok(finList.json.requests.some((r) => r.id === rbacReqId));
+
+    const finApprove = await api('/employees/approve-license-request', {
+      method: 'POST',
+      token: finToken,
+      body: { requestId: rbacReqId },
+    });
+    assert.equal(finApprove.status, 200);
+    assert.equal(finApprove.json.request.status, 'APPROVED');
+
+    const finPay = await api('/employees/pay-license', {
+      method: 'POST',
+      token: finToken,
+      body: { requestId: rbacReqId, paymentMethod: 'BANK_TRANSFER', paymentRef: `FIN-OK-${tag}` },
+    });
+    assert.equal(finPay.status, 200);
+    assert.equal(finPay.json.addedSeats, 4);
   } finally {
     if (isoTenant) {
+      await prisma.payment.deleteMany({ where: { tenantId: isoTenant.id } });
+      await prisma.invoice.deleteMany({ where: { tenantId: isoTenant.id } });
+      await prisma.walletTransaction.deleteMany({ where: { tenantId: isoTenant.id } });
+      await prisma.licenseRelease.deleteMany({ where: { tenantId: isoTenant.id } });
+      await prisma.licenseRequest.deleteMany({ where: { tenantId: isoTenant.id } });
+      await prisma.subscription.deleteMany({ where: { tenantId: isoTenant.id } });
+      await prisma.platformAuditLog.deleteMany({ where: { tenantId: isoTenant.id } });
+      await prisma.notification.deleteMany({ where: { tenantId: isoTenant.id } });
+      await prisma.tenantSettings.deleteMany({ where: { tenantId: isoTenant.id } });
       await prisma.tenantUser.deleteMany({ where: { tenantId: isoTenant.id } });
       await prisma.tenant.delete({ where: { id: isoTenant.id } });
     }
