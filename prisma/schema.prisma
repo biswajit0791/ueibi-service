@@ -442,6 +442,9 @@ model TenantUser {
   appreciationsReceived      EmployeeAppreciation[]   @relation("AppreciationEmployee")
   appreciationsAdded         EmployeeAppreciation[]   @relation("AppreciationCreator")
   changeRequests             ProfileChangeRequest[]   @relation("EmployeeChangeRequests")
+  profileSectionStates       ProfileSectionState[]    @relation("EmployeeSectionStates")
+  profileAuditLogs           ProfileAuditLog[]        @relation("ProfileAuditEmployee")
+  profileAuditsActed         ProfileAuditLog[]        @relation("ProfileAuditActor")
   exitDetails                ExitDetails?
   goals                      Goal[]                   @relation("GoalAssignee")
   createdGoals               Goal[]                   @relation("GoalCreatedBy")
@@ -756,31 +759,103 @@ model EmployeeAppreciation {
 }
 
 model ProfileChangeRequest {
-  id              String     @id @default(cuid())
-  tenantId        String
-  employeeId      String
-  employee        TenantUser @relation("EmployeeChangeRequests", fields: [employeeId], references: [id], onDelete: Cascade)
-  section         String     // basic_info | contact_details | emergency_contact | addresses | identification_ids | bank_details | nominee_details | education | certification | employment
-  sectionLabel    String
-  entityId        String?
-  action          String     @default("UPDATE") // UPDATE | CREATE | DELETE
-  oldValues       Json
-  newValues       Json
-  status          String     @default("PENDING") // PENDING | APPROVED | REJECTED
-  submittedById   String
-  submittedByName String
-  submittedAt     DateTime   @default(now())
-  reviewedById    String?
-  reviewedByName  String?
-  reviewedByRole  String?
-  reviewedAt      DateTime?
-  rejectionReason String?    @db.Text
-  createdAt       DateTime   @default(now())
-  updatedAt       DateTime   @updatedAt
+  id                   String     @id @default(cuid())
+  tenantId             String
+  employeeId           String
+  employee             TenantUser @relation("EmployeeChangeRequests", fields: [employeeId], references: [id], onDelete: Cascade)
+  section              String     // basic_info | contact_details | emergency_contact | addresses | identification_ids | bank_details | nominee_details | education | certification | employment | current_employment | professional_info | supporting_documents
+  sectionLabel         String
+  entityId             String?
+  action               String     @default("UPDATE") // INITIAL_SUBMIT | RESUBMIT | UPDATE | CREATE | DELETE
+  submissionType       String     @default("INITIAL_SUBMISSION") // INITIAL_SUBMISSION | RESUBMISSION | HR_MODIFICATION | CHANGE_REQUEST
+  oldValues            Json
+  newValues            Json
+  status               String     @default("PENDING") // PENDING | APPROVED | REJECTED | CANCELLED
+  pendingLockKey       String?    @unique // Set only while status == PENDING: "{tenantId}:{employeeId}:{section}:{entityId|'__SECTION__'}"
+  version              Int        @default(1)
+  parentRequestId      String?
+  submittedById        String
+  submittedByName      String
+  submittedByRole      String?
+  submittedAt          DateTime   @default(now())
+  assignedApproverId   String?
+  assignedApproverName String?
+  assignedApproverRole String?
+  delegatedToId        String?
+  delegatedToName      String?
+  reviewedById         String?
+  reviewedByName       String?
+  reviewedByRole       String?
+  reviewedAt           DateTime?
+  reviewerRemarks      String?    @db.Text
+  rejectionReason      String?    @db.Text
+  createdAt            DateTime   @default(now())
+  updatedAt            DateTime   @updatedAt
 
   @@index([tenantId, status])
   @@index([tenantId, employeeId, section])
+  @@index([tenantId, assignedApproverId, status])
   @@map("profile_change_requests")
+}
+
+model ProfileSectionState {
+  id                       String     @id @default(cuid())
+  tenantId                 String
+  employeeId               String
+  employee                 TenantUser @relation("EmployeeSectionStates", fields: [employeeId], references: [id], onDelete: Cascade)
+  sectionKey               String
+  status                   String     @default("NOT_SUBMITTED") // NOT_SUBMITTED | PENDING_APPROVAL | APPROVED | REJECTED
+  hasUsedInitialSubmission Boolean    @default(false)
+  resubmissionAllowed      Boolean    @default(false)
+  resubmissionCount        Int        @default(0)
+  latestRequestId          String?
+  assignedApproverId       String?
+  submittedById            String?
+  submittedByRole          String?
+  submittedAt              DateTime?
+  approvedById             String?
+  approvedByName           String?
+  approvedByRole           String?
+  approvedAt               DateTime?
+  rejectedById             String?
+  rejectedByName           String?
+  rejectedByRole           String?
+  rejectedAt               DateTime?
+  rejectionReason          String?    @db.Text
+  version                  Int        @default(0)
+  createdAt                DateTime   @default(now())
+  updatedAt                DateTime   @updatedAt
+
+  @@unique([tenantId, employeeId, sectionKey])
+  @@index([tenantId, status])
+  @@map("profile_section_states")
+}
+
+model ProfileAuditLog {
+  id              String     @id @default(cuid())
+  tenantId        String
+  employeeId      String
+  employee        TenantUser @relation("ProfileAuditEmployee", fields: [employeeId], references: [id], onDelete: Cascade)
+  sectionKey      String
+  requestId       String?
+  action          String     // SUBMITTED | RESUBMITTED | HR_MODIFIED | APPROVED | REJECTED | ESCALATED | MANAGER_ASSIGNED
+  actorId         String
+  actor           TenantUser @relation("ProfileAuditActor", fields: [actorId], references: [id], onDelete: Cascade)
+  actorName       String
+  actorRole       String
+  approverId      String?
+  approverName    String?
+  approverRole    String?
+  previousData    Json?
+  newData         Json?
+  remarks         String?    @db.Text
+  rejectionReason String?    @db.Text
+  version         Int        @default(1)
+  createdAt       DateTime   @default(now())
+
+  @@index([tenantId, employeeId, createdAt])
+  @@index([tenantId, sectionKey, createdAt])
+  @@map("profile_audit_logs")
 }
 
 enum ExitStatus {
