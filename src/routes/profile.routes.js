@@ -34,6 +34,8 @@ import {
   listProfileChangeRequests,
   approveProfileChangeRequest,
   rejectProfileChangeRequest,
+  approveProfileSection,
+  rejectProfileSection,
 } from '../controllers/profileChangeRequest.controller.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requireTenant } from '../middleware/tenantScope.js';
@@ -52,6 +54,8 @@ router.get('/profile/change-requests', listProfileChangeRequests);
 router.post('/profile/change-requests/:requestId/approve', authorize('SUPER_ADMIN', 'ADMIN', 'CMD', 'HR'), approveProfileChangeRequest);
 router.post('/profile/change-requests/:requestId/reject', authorize('SUPER_ADMIN', 'ADMIN', 'CMD', 'HR'), rejectProfileChangeRequest);
 router.post('/profile/:id/change-requests', submitProfileChangeRequest);
+router.post('/profile/:id/sections/:sectionKey/approve', authorize('SUPER_ADMIN', 'ADMIN', 'CMD', 'HR'), approveProfileSection);
+router.post('/profile/:id/sections/:sectionKey/reject', authorize('SUPER_ADMIN', 'ADMIN', 'CMD', 'HR'), rejectProfileSection);
 
 // Full dossier read (supports /profile and /profile/:id)
 router.get('/profile', getProfileDossier);
@@ -60,7 +64,7 @@ router.get('/profile/:id', getProfileDossier);
 // Profile edits
 router.patch('/profile/:id/self', updateSelfProfile);
 router.patch('/profile/:id/hr-header', authorize('SUPER_ADMIN', 'ADMIN', 'HR'), updateHrHeaderProfile);
-router.post('/profile/:id/hr-approve-page', authorize('SUPER_ADMIN', 'ADMIN', 'HR'), hrApproveProfilePage);
+router.post('/profile/:id/hr-approve-page', authorize('SUPER_ADMIN', 'ADMIN', 'CMD', 'HR'), hrApproveProfilePage);
 
 // Nominees
 router.post('/profile/:id/nominees', addNominee);

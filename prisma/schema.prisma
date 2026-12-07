@@ -152,6 +152,10 @@ model Tenant {
   promotionRedemptions PromotionRedemption[]
   sessions             UserSession[]            @relation("TenantSessions")
   loginHistories       LoginHistory[]           @relation("TenantLoginHistories")
+  employeeOnboardings  EmployeeOnboarding[]     @relation("TenantOnboardings")
+  onboardingTasks      OnboardingTask[]         @relation("TenantOnboardingTasks")
+  onboardingDocuments  OnboardingDocument[]     @relation("TenantOnboardingDocs")
+  onboardingAuditLogs  OnboardingAuditLog[]     @relation("TenantOnboardingLogs")
 
   @@index([isPlatform])
   @@index([status])
@@ -555,6 +559,10 @@ model TenantUser {
   inviteSentAt         DateTime?
   inviteResentCount    Int                      @default(0)
   activatedAt          DateTime?
+  onboardingStatus     String                   @default("COMPLETED") // PENDING | IN_PROGRESS | COMPLETED
+  onboardingStartedAt  DateTime?
+  onboardingCompletedAt DateTime?
+  onboarding           EmployeeOnboarding?
   licenseReleasesTarget    LicenseRelease[]     @relation("LicenseReleaseEmployee")
   licenseReleasesPerformed LicenseRelease[]     @relation("LicenseReleasePerformer")
   sessions             UserSession[]            @relation("UserSessions")
@@ -574,6 +582,7 @@ model TenantUser {
 
   @@index([tenantId])
   @@index([tenantId, employeeId])
+  @@index([tenantId, onboardingStatus])
   @@map("tenant_users")
 }
 
@@ -763,6 +772,7 @@ model ProfileChangeRequest {
   submittedAt     DateTime   @default(now())
   reviewedById    String?
   reviewedByName  String?
+  reviewedByRole  String?
   reviewedAt      DateTime?
   rejectionReason String?    @db.Text
   createdAt       DateTime   @default(now())
@@ -4249,3 +4259,111 @@ model LoginHistory {
 }
 
 
+
+
+// ============================================================================
+// EMPLOYEE ONBOARDING MODULE
+// ============================================================================
+
+model EmployeeOnboarding {
+  id                  String                 @id @default(cuid())
+  tenantId            String
+  tenant              Tenant                 @relation("TenantOnboardings", fields: [tenantId], references: [id], onDelete: Cascade)
+  employeeId          String                 @unique
+  employee            TenantUser             @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  joiningDate         DateTime?
+  overallStatus       String                 @default("PENDING") // PENDING | IN_PROGRESS | COMPLETED
+  progressPercent     Int                    @default(0)
+  completedTasksCount Int                    @default(0)
+  totalTasksCount     Int                    @default(6)
+  hrVerifiedAt        DateTime?
+  hrVerifiedById      String?
+  hrVerifiedByName    String?
+  completedAt         DateTime?
+  completedById       String?
+  completedByName     String?
+  notes               String?                @db.Text
+  tasks               OnboardingTask[]
+  documents           OnboardingDocument[]
+  auditLogs           OnboardingAuditLog[]
+  createdAt           DateTime               @default(now())
+  updatedAt           DateTime               @updatedAt
+
+  @@index([tenantId, overallStatus])
+  @@index([tenantId, joiningDate])
+  @@map("employee_onboardings")
+}
+
+model OnboardingTask {
+  id               String             @id @default(cuid())
+  tenantId         String
+  tenant           Tenant             @relation("TenantOnboardingTasks", fields: [tenantId], references: [id], onDelete: Cascade)
+  onboardingId     String
+  onboarding       EmployeeOnboarding @relation(fields: [onboardingId], references: [id], onDelete: Cascade)
+  taskKey          String             // COMPLETE_PROFILE | DOCS_POLICY_SIGNOFF | HR_VERIFICATION | SYSTEM_ACCESS | IT_SETUP | ADMIN_FACILITIES
+  title            String
+  description      String?
+  responsibleLabel String             // You | HR | HR / IT | IT | Admin
+  ownerDepartment  String             // EMPLOYEE | HR | HR_IT | IT | ADMIN
+  assignedToId     String?
+  sortOrder        Int                @default(0)
+  isMandatory      Boolean            @default(true)
+  status           String             @default("PENDING") // PENDING | IN_PROGRESS | COMPLETED | REJECTED
+  selfRemarks      String?            @db.Text
+  teamRemarks      String?            @db.Text
+  metadata         Json?
+  updatedById      String?
+  updatedByName    String?
+  completedAt      DateTime?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  @@unique([onboardingId, taskKey])
+  @@index([tenantId, ownerDepartment, status])
+  @@map("onboarding_tasks")
+}
+
+model OnboardingDocument {
+  id                 String             @id @default(cuid())
+  tenantId           String
+  tenant             Tenant             @relation("TenantOnboardingDocs", fields: [tenantId], references: [id], onDelete: Cascade)
+  onboardingId       String
+  onboarding         EmployeeOnboarding @relation(fields: [onboardingId], references: [id], onDelete: Cascade)
+  employeeId         String
+  docType            String             // GOVT_ID | PAN_CARD | AADHAAR | EDUCATIONAL_CERT | EXPERIENCE_LETTER | OFFER_ACCEPTANCE | POLICY_SIGNOFF | OTHER
+  title              String
+  fileUrl            String
+  fileName           String
+  fileSize           Int?
+  mimeType           String?
+  verificationStatus String             @default("PENDING") // PENDING | APPROVED | REJECTED
+  verifiedById       String?
+  verifiedByName     String?
+  verifiedAt         DateTime?
+  remarks            String?
+  uploadedById       String?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  @@index([tenantId, employeeId])
+  @@index([onboardingId, verificationStatus])
+  @@map("onboarding_documents")
+}
+
+model OnboardingAuditLog {
+  id           String             @id @default(cuid())
+  tenantId     String
+  tenant       Tenant             @relation("TenantOnboardingLogs", fields: [tenantId], references: [id], onDelete: Cascade)
+  onboardingId String
+  onboarding   EmployeeOnboarding @relation(fields: [onboardingId], references: [id], onDelete: Cascade)
+  taskId       String?
+  actorId      String
+  actorName    String
+  actorRole    String
+  action       String             // CREATED | TASK_UPDATED | DOC_UPLOADED | DOC_REVIEWED | POLICY_SIGNED | COMPLETED | REOPENED
+  details      String?            @db.Text
+  createdAt    DateTime           @default(now())
+
+  @@index([tenantId, onboardingId])
+  @@map("onboarding_audit_logs")
+}
