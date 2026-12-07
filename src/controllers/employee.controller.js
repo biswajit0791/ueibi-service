@@ -27,6 +27,11 @@ import {
   sendWelcomeEmailsSchema,
 } from '../validations/employee.schema.js';
 import { env } from '../config/env.js';
+import {
+  ensureEmployeeOnboardingTx,
+  notifyOnboardingParticipants,
+  findDepartmentRecipients,
+} from '../services/onboarding.service.js';
 import { canCreateRole, getAllowedRoles } from '../lib/roleHierarchy.js';
 import { validatePasswordStrength } from '../lib/passwordPolicy.js';
 import { defaultTemplateVersion } from './invoiceTemplate.controller.js';
@@ -468,7 +473,7 @@ export async function inviteEmployee(req, res, next) {
     }
 
     // Atomic transaction: capacity check + create
-    const { user, tenant, setupUrl, expiresHours } = await prisma.$transaction(async (tx) => {
+    const { user, tenant, onboardingId, setupUrl, expiresHours } = await prisma.$transaction(async (tx) => {
       await assertLicenseAvailable(tx, tenantId);
 
       const t = await tx.tenant.findUnique({
@@ -497,11 +502,20 @@ export async function inviteEmployee(req, res, next) {
           dob: parsedDob,
           remarks: feedbackRemarks || null,
           inviteSentAt: new Date(),
+          onboardingStatus: 'PENDING',
+          onboardingStartedAt: new Date(),
         },
       });
 
+      const onboarding = await ensureEmployeeOnboardingTx(tx, {
+        tenantId,
+        employeeId: u.id,
+        joiningDate: parsedJoinDate,
+        actor: req.user,
+      });
+
       const tokenData = await issueInvitePasswordToken(tx, u.id);
-      return { user: u, tenant: t, ...tokenData };
+      return { user: u, tenant: t, onboardingId: onboarding?.id, ...tokenData };
     });
 
     const companyName = tenant?.companyName || 'your organization';
@@ -529,18 +543,33 @@ export async function inviteEmployee(req, res, next) {
     checkAndNotifyLowLicenseCapacity(tenantId).catch((err) =>
       console.warn('[LICENSE] Low capacity check failed:', err.message)
     );
+    findDepartmentRecipients(tenantId, ['HR', 'IT', 'ADMIN'])
+      .then((recipients) =>
+        notifyOnboardingParticipants({
+          tenantId,
+          senderId: req.user.id,
+          recipientIds: [...recipients, user.id],
+          type: 'ONBOARDING_STARTED',
+          title: 'New Employee Onboarding Initiated',
+          body: `${user.name} (${user.department || 'General'}) has entered the onboarding pipeline.`,
+          entityId: onboardingId || user.id,
+        })
+      )
+      .catch(() => {});
 
     res.status(201).json({
-      message: 'Employee invited successfully',
+      message: 'Employee invited and added to Onboarding successfully',
       user: {
         id: user.id,
         email: user.email,
         name: user.name,
         role: user.role,
         status: user.status,
+        onboardingStatus: user.onboardingStatus || 'PENDING',
         employeeId: user.employeeId,
         empType: user.empType,
       },
+      onboardingId,
       licenseStats,
     });
   } catch (err) {
@@ -756,7 +785,16 @@ export async function bulkInviteEmployees(req, res, next) {
             joinDate: isNaN(parsedJoinDate.getTime()) ? new Date() : parsedJoinDate,
             phone: emp.phone ? emp.phone.trim() : null,
             inviteSentAt: new Date(),
+            onboardingStatus: 'PENDING',
+            onboardingStartedAt: new Date(),
           },
+        });
+
+        await ensureEmployeeOnboardingTx(tx, {
+          tenantId,
+          employeeId: u.id,
+          joiningDate: u.joinDate,
+          actor: req.user,
         });
 
         // Register newly created user so subsequent employees in the same upload batch
@@ -1033,14 +1071,20 @@ export async function onboardEmployee(req, res, next) {
     const {
       newPassword,
       phone,
+      alternatePhone,
       pan,
       aadhaar,
       dob,
       joinDate,
       gender,
+      maritalStatus,
       bloodGroup,
+      nationality,
       personalEmail,
       emergencyContact,
+      emergencyContactRelation,
+      emergencyContactName,
+      emergencyContactPhone,
       uan,
       esic,
       presentAddressLine1,
@@ -1059,6 +1103,7 @@ export async function onboardEmployee(req, res, next) {
       secondarySkills,
       profilePhoto,
       educationHistory,
+      nominees,
       bankDetails,
       workHistory,
       docs,
@@ -1115,14 +1160,20 @@ export async function onboardEmployee(req, res, next) {
         data: {
           passwordHash: newHash || undefined,
           phone: phone || undefined,
+          alternatePhone: alternatePhone || undefined,
           pan: pan ? pan.toUpperCase() : undefined,
           aadhaar: aadhaar || undefined,
           dob: dob ? new Date(dob) : undefined,
           joinDate: user.joinDate ? undefined : (joinDate ? new Date(joinDate) : undefined),
           gender: gender || undefined,
+          maritalStatus: maritalStatus || undefined,
           bloodGroup: bloodGroup || undefined,
+          nationality: nationality || undefined,
           personalEmail: personalEmail || undefined,
           emergencyContact: emergencyContact || undefined,
+          emergencyContactRelation: emergencyContactRelation || undefined,
+          emergencyContactName: emergencyContactName || undefined,
+          emergencyContactPhone: emergencyContactPhone || undefined,
           uan: uan || undefined,
           esic: esic || undefined,
           presentAddressLine1: presentAddressLine1 || undefined,
@@ -1220,6 +1271,24 @@ export async function onboardEmployee(req, res, next) {
         }
       }
 
+      // 5. Create nominees if supplied during onboarding
+      if (Array.isArray(nominees) && nominees.length > 0) {
+        for (const nom of nominees) {
+          if (!nom?.name || !nom?.relationship) continue;
+          await tx.employeeNominee.create({
+            data: {
+              tenantId: user.tenantId,
+              userId,
+              name: String(nom.name).trim(),
+              relationship: String(nom.relationship).trim(),
+              dob: nom.dob ? new Date(nom.dob) : null,
+              contactNumber: nom.contactNumber ? String(nom.contactNumber).trim() : null,
+              address: nom.address ? String(nom.address).trim() : null,
+            },
+          });
+        }
+      }
+
       return u;
     });
 
@@ -1303,6 +1372,7 @@ export async function listEmployees(req, res, next) {
       department,
       empType,
       verificationStatus,
+      onboardingStatus,
       sortBy = 'createdAt',
       sortDir = 'desc',
       page,
@@ -1310,6 +1380,13 @@ export async function listEmployees(req, res, next) {
     } = parsedQuery.data;
 
     const where = { tenantId, isDeleted: false };
+
+    if (onboardingStatus && onboardingStatus !== 'ALL') {
+      where.onboardingStatus = onboardingStatus;
+    } else if (!onboardingStatus) {
+      // Newly created employees remain in Onboarding until completed and verified
+      where.onboardingStatus = 'COMPLETED';
+    }
 
     if (role) {
       where.role = role;

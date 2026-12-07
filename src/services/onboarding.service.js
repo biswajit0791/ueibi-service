@@ -1,0 +1,370 @@
+import { prisma } from '../lib/prisma.js';
+import { emitToTenant } from '../lib/socket.js';
+
+export const ONBOARDING_TASKS_TEMPLATE = [
+  {
+    taskKey: 'COMPLETE_PROFILE',
+    title: 'Complete Employee Profile',
+    description: 'Add your personal, contact and other required details.',
+    responsibleLabel: 'You',
+    ownerDepartment: 'EMPLOYEE',
+    sortOrder: 1,
+    isMandatory: true,
+  },
+  {
+    taskKey: 'DOCS_POLICY_SIGNOFF',
+    title: 'Onboarding Docs and Policy Sign-off',
+    description: 'Review and acknowledge the joining documents and company policies.',
+    responsibleLabel: 'You',
+    ownerDepartment: 'EMPLOYEE',
+    sortOrder: 2,
+    isMandatory: true,
+  },
+  {
+    taskKey: 'HR_VERIFICATION',
+    title: 'Employee Profile and Document Verification',
+    description: 'Verify the employee profile details and submitted documents.',
+    responsibleLabel: 'HR',
+    ownerDepartment: 'HR',
+    sortOrder: 3,
+    isMandatory: true,
+  },
+  {
+    taskKey: 'SYSTEM_ACCESS',
+    title: 'Required System Access',
+    description: 'Access to company applications (e.g., Email, HRMS, Finance, etc.).',
+    responsibleLabel: 'HR / IT',
+    ownerDepartment: 'HR_IT',
+    sortOrder: 4,
+    isMandatory: true,
+  },
+  {
+    taskKey: 'IT_SETUP',
+    title: 'IT Setup & Equipment',
+    description: 'Laptop, accessories and IT setup for your work.',
+    responsibleLabel: 'IT',
+    ownerDepartment: 'IT',
+    sortOrder: 5,
+    isMandatory: true,
+  },
+  {
+    taskKey: 'ADMIN_FACILITIES',
+    title: 'Admin Resources & Facilities',
+    description: 'Workspace, ID card, office access and other facilities.',
+    responsibleLabel: 'Admin',
+    ownerDepartment: 'ADMIN',
+    sortOrder: 6,
+    isMandatory: true,
+  },
+];
+
+export const VALID_TASK_STATUSES = ['PENDING', 'IN_PROGRESS', 'COMPLETED', 'REJECTED'];
+
+/**
+ * Computes which onboarding departments and tracker scopes the actor owns.
+ */
+export function resolveOnboardingActorScopes(user) {
+  const role = String(user?.role || '').toUpperCase();
+  const dept = String(user?.department || '').trim().toLowerCase();
+
+  const isSuperAdmin = role === 'SUPER_ADMIN' || role === 'CMD';
+  const isHr = role === 'HR' || /\bhr\b|human\s*resource|people\s*ops/.test(dept);
+  const isItDept = /\bit\b|information\s*tech|tech\s*ops|infrastructure|helpdesk/.test(dept);
+  const isAdminDept = role === 'ADMIN' || /\badmin\b|facilit|workplace|office\s*ops/.test(dept);
+
+  const allowedTaskDepartments = new Set();
+  if (isSuperAdmin) {
+    allowedTaskDepartments.add('HR');
+    allowedTaskDepartments.add('HR_IT');
+    allowedTaskDepartments.add('IT');
+    allowedTaskDepartments.add('ADMIN');
+    allowedTaskDepartments.add('EMPLOYEE');
+  } else {
+    if (isHr) {
+      allowedTaskDepartments.add('HR');
+      allowedTaskDepartments.add('HR_IT');
+    }
+    if (isItDept) {
+      allowedTaskDepartments.add('IT');
+      allowedTaskDepartments.add('HR_IT');
+    }
+    if (isAdminDept) {
+      allowedTaskDepartments.add('ADMIN');
+    }
+  }
+
+  const canManageTracker = isSuperAdmin || isHr || isItDept || isAdminDept;
+
+  return {
+    role,
+    isSuperAdmin,
+    isHr,
+    isItDept,
+    isAdminDept,
+    canManageTracker,
+    allowedTaskDepartments: Array.from(allowedTaskDepartments),
+  };
+}
+
+/**
+ * Checks whether an authenticated user belongs to an onboarding department scope or is the employee themselves.
+ */
+export function canUserUpdateTask(user, onboarding, task) {
+  if (!user || !onboarding || !task) return { canUpdateStatus: false, canUpdateSelfRemarks: false, canUpdateTeamRemarks: false };
+  const isSelf = user.id === onboarding.employeeId;
+  const scopes = resolveOnboardingActorScopes(user);
+
+  const ownsDepartment = scopes.allowedTaskDepartments.includes(task.ownerDepartment);
+  const canUpdateStatus =
+    scopes.isSuperAdmin ||
+    (isSelf && task.ownerDepartment === 'EMPLOYEE') ||
+    (!isSelf && ownsDepartment && task.ownerDepartment !== 'EMPLOYEE');
+
+  const canUpdateSelfRemarks = isSelf;
+  const canUpdateTeamRemarks = scopes.isSuperAdmin || (!isSelf && ownsDepartment && task.ownerDepartment !== 'EMPLOYEE');
+
+  return { canUpdateStatus, canUpdateSelfRemarks, canUpdateTeamRemarks };
+}
+
+/**
+ * Summarizes live employee profile completeness to help guide the "Complete Employee Profile" task.
+ */
+export function computeOnboardingProfileChecklist(emp) {
+  if (!emp) return { percent: 0, completedCount: 0, totalCount: 0, items: [] };
+  const items = [
+    { key: 'phone', label: 'Mobile Number', done: Boolean(emp.phone) },
+    { key: 'personalEmail', label: 'Personal Email', done: Boolean(emp.personalEmail) },
+    { key: 'dob', label: 'Date of Birth', done: Boolean(emp.dob) },
+    { key: 'address', label: 'Present Address', done: Boolean(emp.presentAddressLine1 && emp.presentCity) },
+    { key: 'emergency', label: 'Emergency Contact', done: Boolean(emp.emergencyContactName && emp.emergencyContactPhone) },
+    { key: 'ids', label: 'PAN / Aadhaar', done: Boolean(emp.pan || emp.aadhaar) },
+    { key: 'bank', label: 'Bank Details', done: Boolean(emp.bankDetails?.bankName && emp.bankDetails?.accountNumber) },
+  ];
+  const completedCount = items.filter((i) => i.done).length;
+  const totalCount = items.length;
+  return {
+    percent: Math.round((completedCount / totalCount) * 100),
+    completedCount,
+    totalCount,
+    items,
+  };
+}
+
+/**
+ * Idempotently creates EmployeeOnboarding and its 6 default tasks inside a Prisma transaction.
+ */
+export async function ensureEmployeeOnboardingTx(tx, { tenantId, employeeId, joiningDate = null, actor = null }) {
+  const existing = await tx.employeeOnboarding.findUnique({
+    where: { employeeId },
+    include: { tasks: { orderBy: { sortOrder: 'asc' } } },
+  });
+  if (existing) return existing;
+
+  const settings = await tx.tenantSettings.findUnique({
+    where: { tenantId },
+    select: { dashboardConfig: true },
+  });
+  const customTasks = Array.isArray(settings?.dashboardConfig?.onboardingTasks)
+    ? settings.dashboardConfig.onboardingTasks
+    : null;
+  const template = customTasks && customTasks.length > 0 ? customTasks : ONBOARDING_TASKS_TEMPLATE;
+
+  const created = await tx.employeeOnboarding.create({
+    data: {
+      tenantId,
+      employeeId,
+      joiningDate: joiningDate ? new Date(joiningDate) : new Date(),
+      overallStatus: 'PENDING',
+      progressPercent: 0,
+      completedTasksCount: 0,
+      totalTasksCount: template.length,
+      tasks: {
+        create: template.map((t, idx) => ({
+          tenantId,
+          taskKey: t.taskKey,
+          title: t.title,
+          description: t.description || '',
+          responsibleLabel: t.responsibleLabel,
+          ownerDepartment: t.ownerDepartment,
+          sortOrder: t.sortOrder ?? idx + 1,
+          isMandatory: t.isMandatory !== false,
+          status: 'PENDING',
+        })),
+      },
+      ...(actor
+        ? {
+            auditLogs: {
+              create: {
+                tenantId,
+                actorId: actor.id,
+                actorName: actor.name || 'HR',
+                actorRole: actor.role || 'HR',
+                action: 'CREATED',
+                details: 'Employee onboarding checklist initialized with default department tasks.',
+              },
+            },
+          }
+        : {}),
+    },
+    include: { tasks: { orderBy: { sortOrder: 'asc' } } },
+  });
+
+  return created;
+}
+
+/**
+ * Dynamically recomputes onboarding task completion counters, progress %, and lifecycle status.
+ * Automatically transitions TenantUser.onboardingStatus to COMPLETED once all mandatory tasks are done.
+ */
+export async function recomputeOnboardingMetricsTx(tx, onboardingId, actor = null) {
+  const onboarding = await tx.employeeOnboarding.findUnique({
+    where: { id: onboardingId },
+    include: { tasks: { orderBy: { sortOrder: 'asc' } } },
+  });
+  if (!onboarding) return null;
+
+  const tasks = onboarding.tasks || [];
+  const totalTasksCount = tasks.length;
+  const completedTasksCount = tasks.filter((t) => t.status === 'COMPLETED').length;
+  const progressPercent = totalTasksCount > 0 ? Math.round((completedTasksCount / totalTasksCount) * 100) : 0;
+
+  const mandatoryIncomplete = tasks.filter((t) => t.isMandatory && t.status !== 'COMPLETED').length;
+  const anyStarted = tasks.some((t) => t.status === 'IN_PROGRESS' || t.status === 'COMPLETED' || t.status === 'REJECTED');
+
+  let overallStatus = 'PENDING';
+  if (totalTasksCount > 0 && mandatoryIncomplete === 0) {
+    overallStatus = 'COMPLETED';
+  } else if (anyStarted) {
+    overallStatus = 'IN_PROGRESS';
+  }
+
+  const now = new Date();
+  const becameCompleted = onboarding.overallStatus !== 'COMPLETED' && overallStatus === 'COMPLETED';
+  const reopenedFromCompleted = onboarding.overallStatus === 'COMPLETED' && overallStatus !== 'COMPLETED';
+
+  const updated = await tx.employeeOnboarding.update({
+    where: { id: onboardingId },
+    data: {
+      overallStatus,
+      progressPercent,
+      completedTasksCount,
+      totalTasksCount,
+      completedAt: overallStatus === 'COMPLETED' ? (onboarding.completedAt || now) : null,
+      completedById: overallStatus === 'COMPLETED' ? (onboarding.completedById || actor?.id || null) : null,
+      completedByName: overallStatus === 'COMPLETED' ? (onboarding.completedByName || actor?.name || 'System') : null,
+    },
+    include: {
+      tasks: { orderBy: { sortOrder: 'asc' } },
+      documents: { orderBy: { createdAt: 'desc' } },
+    },
+  });
+
+  const userUpdateData = {
+    onboardingStatus: overallStatus,
+    onboardingCompletedAt: overallStatus === 'COMPLETED' ? (onboarding.completedAt || now) : null,
+  };
+  if (overallStatus === 'COMPLETED') {
+    const empRow = await tx.tenantUser.findUnique({
+      where: { id: onboarding.employeeId },
+      select: { status: true },
+    });
+    if (empRow && empRow.status !== 'EXITED') {
+      userUpdateData.status = 'ACTIVE';
+      userUpdateData.isVerified = true;
+      userUpdateData.verificationStatus = 'VERIFIED';
+    }
+  }
+
+  await tx.tenantUser.update({
+    where: { id: onboarding.employeeId },
+    data: userUpdateData,
+  });
+
+  if (becameCompleted && actor) {
+    await tx.onboardingAuditLog.create({
+      data: {
+        tenantId: onboarding.tenantId,
+        onboardingId,
+        actorId: actor.id,
+        actorName: actor.name || 'System',
+        actorRole: actor.role || 'SYSTEM',
+        action: 'COMPLETED',
+        details: 'All mandatory onboarding tasks completed. Employee transitioned to active Employee Records.',
+      },
+    });
+  } else if (reopenedFromCompleted && actor) {
+    await tx.onboardingAuditLog.create({
+      data: {
+        tenantId: onboarding.tenantId,
+        onboardingId,
+        actorId: actor.id,
+        actorName: actor.name || 'System',
+        actorRole: actor.role || 'SYSTEM',
+        action: 'REOPENED',
+        details: 'Onboarding reopened after task status change.',
+      },
+    });
+  }
+
+  return { updated, becameCompleted, reopenedFromCompleted };
+}
+
+/**
+ * Creates persistent DB notifications and pushes real-time Socket.IO events for onboarding transitions.
+ */
+export async function notifyOnboardingParticipants({
+  tenantId,
+  senderId = null,
+  recipientIds = [],
+  type = 'ONBOARDING_UPDATE',
+  title,
+  body,
+  entityId,
+  metadata = null,
+}) {
+  try {
+    const uniqueRecipients = Array.from(new Set(recipientIds.filter((id) => id && id !== senderId)));
+    if (uniqueRecipients.length > 0) {
+      await prisma.notification.createMany({
+        data: uniqueRecipients.map((recipientId) => ({
+          tenantId,
+          recipientId,
+          senderId,
+          type,
+          title,
+          body,
+          entityType: 'ONBOARDING',
+          entityId,
+          metadata,
+        })),
+      });
+    }
+    emitToTenant(tenantId, 'onboarding_updated', {
+      onboardingId: entityId,
+      type,
+      title,
+      body,
+      recipientIds: uniqueRecipients,
+    });
+  } catch (err) {
+    console.warn('[ONBOARDING] Non-fatal notification dispatch error:', err.message);
+  }
+}
+
+/**
+ * Resolves recipient user IDs inside a tenant matching target onboarding departments (HR, IT, ADMIN).
+ */
+export async function findDepartmentRecipients(tenantId, departments = []) {
+  const users = await prisma.tenantUser.findMany({
+    where: { tenantId, isDeleted: false, status: { not: 'EXITED' } },
+    select: { id: true, role: true, department: true },
+  });
+
+  const targetSet = new Set(departments);
+  return users
+    .filter((u) => {
+      const scopes = resolveOnboardingActorScopes(u);
+      return scopes.allowedTaskDepartments.some((d) => targetSet.has(d));
+    })
+    .map((u) => u.id);
+}

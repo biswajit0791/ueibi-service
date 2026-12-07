@@ -831,6 +831,14 @@ export const SIDEBAR_MENU_CATALOG = [
     description: 'Workforce registry, statutory records, license allocation & invitations',
   },
   {
+    key: 'onboarding',
+    label: 'Onboarding',
+    category: 'WORKFORCE_ORG',
+    categoryLabel: 'Workforce & Organization',
+    path: '/uer/onboarding',
+    description: 'New joiner onboarding checklist, verification & IT/Admin readiness tracker',
+  },
+  {
     key: 'payment_management',
     label: 'Payment Management',
     category: 'WORKFORCE_ORG',
@@ -1005,6 +1013,7 @@ export const DEFAULT_SIDEBAR_VISIBILITY = {
     dashboard: true,
     hr_dashboard: true,
     employee_records: true,
+    onboarding: true,
     payment_management: true,
     hub: true,
     messages: true,
@@ -1035,6 +1044,7 @@ export const DEFAULT_SIDEBAR_VISIBILITY = {
     dashboard: true,
     hr_dashboard: true,
     employee_records: true,
+    onboarding: true,
     payment_management: true,
     hub: true,
     messages: true,
@@ -1065,6 +1075,7 @@ export const DEFAULT_SIDEBAR_VISIBILITY = {
     dashboard: true,
     hr_dashboard: true,
     employee_records: true,
+    onboarding: true,
     payment_management: true,
     hub: true,
     messages: true,
@@ -1095,6 +1106,7 @@ export const DEFAULT_SIDEBAR_VISIBILITY = {
     dashboard: true,
     hr_dashboard: true,
     employee_records: true,
+    onboarding: true,
     payment_management: false,
     hub: true,
     messages: true,
@@ -1125,6 +1137,7 @@ export const DEFAULT_SIDEBAR_VISIBILITY = {
     dashboard: true,
     hr_dashboard: false,
     employee_records: true,
+    onboarding: false,
     payment_management: true,
     hub: true,
     messages: true,
@@ -1155,6 +1168,7 @@ export const DEFAULT_SIDEBAR_VISIBILITY = {
     dashboard: true,
     hr_dashboard: false,
     employee_records: false,
+    onboarding: false,
     payment_management: false,
     hub: true,
     messages: true,
@@ -1185,6 +1199,7 @@ export const DEFAULT_SIDEBAR_VISIBILITY = {
     dashboard: true,
     hr_dashboard: false,
     employee_records: false,
+    onboarding: true,
     payment_management: false,
     hub: true,
     messages: true,
@@ -1215,6 +1230,7 @@ export const DEFAULT_SIDEBAR_VISIBILITY = {
     dashboard: true,
     hr_dashboard: false,
     employee_records: false,
+    onboarding: false,
     payment_management: false,
     hub: true,
     messages: false,
@@ -1245,6 +1261,7 @@ export const DEFAULT_SIDEBAR_VISIBILITY = {
     dashboard: true,
     hr_dashboard: false,
     employee_records: false,
+    onboarding: false,
     payment_management: false,
     hub: true,
     messages: false,
@@ -2089,13 +2106,20 @@ export async function getCallerSidebarVisibility(tenantId, user) {
       // Fallback
     }
 
-    // Apply per-user page/module visibility overrides set via Profile -> Access tab
+    // Apply per-user page/module visibility overrides + onboarding & IT/Admin dept visibility
     try {
-      const userOverrideRow = await prisma.tenantUser.findUnique({
+      const userRow = await prisma.tenantUser.findUnique({
         where: { id: userId },
-        select: { moduleVisibilityOverrides: true },
+        select: { moduleVisibilityOverrides: true, onboardingStatus: true, department: true },
       });
-      const overrides = userOverrideRow?.moduleVisibilityOverrides;
+      const deptStr = String(userRow?.department || '').toLowerCase();
+      if (
+        (userRow?.onboardingStatus && userRow.onboardingStatus !== 'COMPLETED') ||
+        /\bit\b|information\s*tech|tech\s*ops|infra|\badmin\b|facilit|workplace|\bhr\b|human\s*resource/.test(deptStr)
+      ) {
+        result.onboarding = true;
+      }
+      const overrides = userRow?.moduleVisibilityOverrides;
       if (overrides && typeof overrides === 'object' && !Array.isArray(overrides)) {
         for (const [modKey, allowed] of Object.entries(overrides)) {
           if (typeof allowed === 'boolean' && Object.prototype.hasOwnProperty.call(result, modKey)) {

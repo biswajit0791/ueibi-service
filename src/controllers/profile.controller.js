@@ -9,6 +9,12 @@ import { SIDEBAR_MENU_CATALOG, getCallerSidebarVisibility } from '../services/ro
 import { getEffectiveUserPermissions, getReportingDownlineUserIds } from '../services/permission.service.js';
 import { getUser2FAStatus } from '../services/login2fa.service.js';
 import { getPeriodMetadata } from './appraisal.controller.js';
+import {
+  computeProfileApprovalState,
+  canActorReviewTargetUser,
+  sectionHasOfficialData,
+  SECTION_META,
+} from '../services/profileApproval.service.js';
 
 // Pages controlled strictly by Super Admin (employees and regular HR cannot grant/revoke these)
 export const SUPER_ADMIN_ONLY_MODULES = new Set([
@@ -135,16 +141,14 @@ async function resolveProfileContext(req, rawTargetId) {
     return { errorStatus: 403, error: 'Forbidden: You are not authorized to view this employee profile' };
   }
 
-  const approverName =
-    targetUser.profileApprovedByName ||
-    (targetUser.verifiedBy
-      ? (
-          await prisma.tenantUser.findUnique({
-            where: { id: targetUser.verifiedBy },
-            select: { name: true },
-          })
-        )?.name
-      : null);
+  const approverId = targetUser.profileApprovedById || targetUser.verifiedBy || null;
+  const approverUser = approverId
+    ? await prisma.tenantUser.findUnique({
+        where: { id: approverId },
+        select: { id: true, name: true, role: true },
+      })
+    : null;
+  const approverName = targetUser.profileApprovedByName || approverUser?.name || null;
 
   return {
     actorId,
@@ -156,6 +160,7 @@ async function resolveProfileContext(req, rawTargetId) {
     isElevated,
     isReportingManager,
     canRevealSensitive: isSelf || isHrOrAdmin,
+    approverUser,
     approverName: approverName || null,
   };
 }
@@ -525,9 +530,17 @@ export async function getProfileDossier(req, res, next) {
 
     const access = await computeAccessSectionPayload(req, ctx);
 
-    const profileApproved = Boolean(targetUser.profileApproved);
-    const pageApprovals = targetUser.pageApprovals || {};
-    const pendingChanges = (changeRequests || []).filter((r) => r.status === 'PENDING');
+    const approval = computeProfileApprovalState({
+      targetUser,
+      approverUser: ctx.approverUser,
+      changeRequests: changeRequests || [],
+      nominees: targetUser.nominees || [],
+      educations: targetUser.educations || [],
+      certifications: targetUser.certifications || [],
+      workHistory,
+    });
+    const reviewPerm = await canActorReviewTargetUser(req, targetUser);
+    const canReviewProfile = Boolean(reviewPerm.allowed);
 
     res.json({
       viewer: {
@@ -535,19 +548,15 @@ export async function getProfileDossier(req, res, next) {
         isSuperAdmin,
         isHrOrAdmin,
         isReportingManager,
-        canApprovePage: isHrOrAdmin,
+        canApprovePage: canReviewProfile,
+        canApproveSections: canReviewProfile,
+        canReviewChangeRequests: canReviewProfile,
         canEditHrHeader: isHrOrAdmin,
         canRevealSensitive,
         canEditSelfFields: isSelf,
         canEditProfileButton: isSelf || isHrOrAdmin,
       },
-      approval: {
-        profileApproved,
-        approvedByName: targetUser.profileApproved ? (approverName || null) : null,
-        approvedAt: targetUser.profileApproved ? (targetUser.profileApprovedAt || null) : null,
-        pageApprovals,
-        pendingChangeCount: pendingChanges.length,
-      },
+      approval,
       changeRequests: changeRequests || [],
       user: {
         id: targetUser.id,
@@ -909,22 +918,29 @@ export async function hrApproveProfilePage(req, res, next) {
   try {
     const ctx = await resolveProfileContext(req, req.params.id);
     if (ctx.errorStatus) return res.status(ctx.errorStatus).json({ error: ctx.error });
-    if (!ctx.isHrOrAdmin) {
-      return res.status(403).json({ error: 'Only HR or Admin can approve employee profile pages.' });
+    const reviewCheck = await canActorReviewTargetUser(req, ctx.targetUser);
+    if (!reviewCheck.allowed) {
+      return res.status(reviewCheck.statusCode).json({ error: reviewCheck.error, code: reviewCheck.code });
     }
 
     const page = String(req.body?.page || 'all').trim();
     const approverName = req.user.name || req.user.email || 'HR';
+    const approverRole = req.user.role || 'HR';
     const now = new Date();
     const existingApprovals =
       ctx.targetUser.pageApprovals && typeof ctx.targetUser.pageApprovals === 'object'
         ? { ...ctx.targetUser.pageApprovals }
+        : {};
+    const existingSections =
+      existingApprovals.sections && typeof existingApprovals.sections === 'object'
+        ? { ...existingApprovals.sections }
         : {};
 
     const approvalStamp = {
       approved: true,
       approvedById: ctx.actorId,
       approvedByName: approverName,
+      approvedByRole: approverRole,
       approvedAt: now.toISOString(),
     };
 
@@ -936,19 +952,37 @@ export async function hrApproveProfilePage(req, res, next) {
       existingApprovals[p] = approvalStamp;
     }
 
+    // Stamp ONLY sections that actually contain submitted data (never fabricate approval for empty "Not added" sections)
+    const recordsCtx = {
+      nominees: ctx.targetUser.nominees || [],
+      educations: ctx.targetUser.educations || [],
+      certifications: ctx.targetUser.certifications || [],
+      workHistory: ctx.targetUser.workHistory || [],
+    };
+    let stampedSectionCount = 0;
+    for (const [secKey, meta] of Object.entries(SECTION_META)) {
+      if (!pagesToStamp.includes(meta.pageKey)) continue;
+      if (sectionHasOfficialData(secKey, ctx.targetUser, recordsCtx)) {
+        existingSections[secKey] = approvalStamp;
+        stampedSectionCount += 1;
+      }
+    }
+    existingApprovals.sections = existingSections;
+
     const markFullApproved =
-      page === 'all' ||
-      ['personal_info', 'education_certification', 'employment'].every((k) => existingApprovals[k]?.approved);
+      stampedSectionCount > 0 &&
+      (page === 'all' ||
+        ['personal_info', 'education_certification', 'employment'].every((k) => existingApprovals[k]?.approved));
 
     await prisma.$transaction(async (tx) => {
       await tx.tenantUser.update({
         where: { id: ctx.targetUser.id },
         data: {
           pageApprovals: existingApprovals,
-          profileApproved: true,
-          profileApprovedAt: now,
-          profileApprovedById: ctx.actorId,
-          profileApprovedByName: approverName,
+          profileApproved: markFullApproved,
+          profileApprovedAt: markFullApproved ? now : ctx.targetUser.profileApprovedAt,
+          profileApprovedById: markFullApproved ? ctx.actorId : ctx.targetUser.profileApprovedById,
+          profileApprovedByName: markFullApproved ? approverName : ctx.targetUser.profileApprovedByName,
           isVerified: markFullApproved || ctx.targetUser.isVerified ? true : undefined,
           verificationStatus: markFullApproved || ctx.targetUser.isVerified ? 'VERIFIED' : undefined,
           verifiedAt: markFullApproved ? now : undefined,
@@ -1210,9 +1244,9 @@ export async function approveEducation(req, res, next) {
   try {
     const ctx = await resolveProfileContext(req, req.params.id);
     if (ctx.errorStatus) return res.status(ctx.errorStatus).json({ error: ctx.error });
-    if (!ctx.isHrOrAdmin) return res.status(403).json({ error: 'Only HR/Admin can approve education records.' });
-    if (ctx.isSelf && !ctx.isSuperAdmin) {
-      return res.status(403).json({ error: 'HR users cannot self-approve their own education records.' });
+    const reviewCheck = await canActorReviewTargetUser(req, ctx.targetUser);
+    if (!reviewCheck.allowed) {
+      return res.status(reviewCheck.statusCode).json({ error: reviewCheck.error, code: reviewCheck.code });
     }
 
     const existing = await prisma.employeeEducation.findFirst({
@@ -1396,9 +1430,9 @@ export async function approveCertification(req, res, next) {
   try {
     const ctx = await resolveProfileContext(req, req.params.id);
     if (ctx.errorStatus) return res.status(ctx.errorStatus).json({ error: ctx.error });
-    if (!ctx.isHrOrAdmin) return res.status(403).json({ error: 'Only HR/Admin can approve certifications.' });
-    if (ctx.isSelf && !ctx.isSuperAdmin) {
-      return res.status(403).json({ error: 'HR users cannot self-approve their own certifications.' });
+    const reviewCheck = await canActorReviewTargetUser(req, ctx.targetUser);
+    if (!reviewCheck.allowed) {
+      return res.status(reviewCheck.statusCode).json({ error: reviewCheck.error, code: reviewCheck.code });
     }
 
     const existing = await prisma.employeeCertification.findFirst({

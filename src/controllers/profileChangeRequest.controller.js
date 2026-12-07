@@ -1,6 +1,7 @@
 import { prisma } from '../lib/prisma.js';
 import { emitToTenant } from '../lib/socket.js';
 import { checkUserPermission } from '../services/permission.service.js';
+import { canActorReviewTargetUser } from '../services/profileApproval.service.js';
 
 export const SECTION_LABELS = {
   basic_info: 'Basic Information',
@@ -66,28 +67,12 @@ function computeCertStatus(noExpiry, expiryDate) {
 }
 
 async function assertCanReviewEmployee(req, employee) {
-  const actorRole = String(req.user?.role || '').toUpperCase();
-  if (!HR_REVIEW_ROLES.includes(actorRole)) {
-    const err = new Error('Only authorized HR or Admin users can review profile change requests.');
-    err.statusCode = 403;
+  const res = await canActorReviewTargetUser(req, employee);
+  if (!res.allowed) {
+    const err = new Error(res.error);
+    err.statusCode = res.statusCode || 403;
+    if (res.code) err.code = res.code;
     throw err;
-  }
-  if (employee.id === req.user.id && actorRole !== 'SUPER_ADMIN') {
-    const err = new Error('You cannot approve or reject your own profile change request.');
-    err.statusCode = 403;
-    throw err;
-  }
-  if (!ELEVATED_BYPASS_SCOPE.includes(actorRole)) {
-    const perm = await checkUserPermission(req.tenantId, req.user.id, 'employee.records.edit', {
-      targetUserId: employee.id,
-      targetDepartment: employee.department || undefined,
-    });
-    if (!perm.allowed) {
-      const err = new Error('Forbidden: You are only authorized to approve changes for employees assigned within your scope.');
-      err.statusCode = 403;
-      err.code = 'NOT_ASSIGNED_TO_EMPLOYEE';
-      throw err;
-    }
   }
 }
 
@@ -659,6 +644,13 @@ export async function listProfileChangeRequests(req, res, next) {
         )
       : scoped;
 
+    const annotated = await Promise.all(
+      filtered.map(async (r) => {
+        const perm = await canActorReviewTargetUser(req, { ...r.employee, tenantId: req.tenantId });
+        return { ...r, canReview: Boolean(perm.allowed) };
+      })
+    );
+
     const counts = {
       pending: scoped.filter((r) => r.status === 'PENDING').length,
       approved: scoped.filter((r) => r.status === 'APPROVED').length,
@@ -666,7 +658,7 @@ export async function listProfileChangeRequests(req, res, next) {
       total: scoped.length,
     };
 
-    res.json({ requests: filtered, counts });
+    res.json({ requests: annotated, counts });
   } catch (err) {
     next(err);
   }
@@ -900,24 +892,28 @@ export async function approveProfileChangeRequest(req, res, next) {
         }
       }
 
-      // 2. Record HR Approval metadata on page & request row
-      const pageKey = SECTION_TO_PAGE_KEY[section] || 'personal_info';
+      // 2. Record section-specific HR approval metadata ONLY for the approved section (never blind-approve empty sections)
       const existingApprovals =
         requestRow.employee.pageApprovals && typeof requestRow.employee.pageApprovals === 'object'
           ? { ...requestRow.employee.pageApprovals }
           : {};
-      existingApprovals[pageKey] = {
+      const existingSections =
+        existingApprovals.sections && typeof existingApprovals.sections === 'object'
+          ? { ...existingApprovals.sections }
+          : {};
+      existingSections[section] = {
         approved: true,
         approvedById: req.user.id,
         approvedByName: approverName,
+        approvedByRole: req.user.role || 'HR',
         approvedAt: now.toISOString(),
       };
+      existingApprovals.sections = existingSections;
 
       await tx.tenantUser.update({
         where: { id: empId },
         data: {
           pageApprovals: existingApprovals,
-          profileApproved: true,
           profileApprovedById: req.user.id,
           profileApprovedByName: approverName,
           profileApprovedAt: now,
@@ -930,6 +926,7 @@ export async function approveProfileChangeRequest(req, res, next) {
           status: 'APPROVED',
           reviewedById: req.user.id,
           reviewedByName: approverName,
+          reviewedByRole: req.user.role || 'HR',
           reviewedAt: now,
         },
       });
@@ -1000,6 +997,7 @@ export async function rejectProfileChangeRequest(req, res, next) {
           rejectionReason,
           reviewedById: req.user.id,
           reviewedByName: reviewerName,
+          reviewedByRole: req.user.role || 'HR',
           reviewedAt: now,
         },
       });
@@ -1036,6 +1034,160 @@ export async function rejectProfileChangeRequest(req, res, next) {
     });
   } catch (err) {
     if (err?.statusCode) return res.status(err.statusCode).json({ error: err.message, code: err.code });
+    next(err);
+  }
+}
+
+
+/**
+ * POST /api/profile/:id/sections/:sectionKey/approve
+ * Approves a pending section (either applying its pending change request OR stamping initial onboarding submission).
+ */
+export async function approveProfileSection(req, res, next) {
+  try {
+    const { id: targetId, sectionKey } = req.params;
+    const employee = await prisma.tenantUser.findFirst({
+      where: { id: targetId, tenantId: req.tenantId, isDeleted: false },
+      include: { bankDetails: true },
+    });
+    if (!employee) return res.status(404).json({ error: 'Employee not found.' });
+
+    const perm = await canActorReviewTargetUser(req, employee);
+    if (!perm.allowed) {
+      return res.status(perm.statusCode || 403).json({ error: perm.error, code: perm.code });
+    }
+
+    // If there is an active PENDING change request for this section, delegate to approveProfileChangeRequest
+    const pendingReq = await prisma.profileChangeRequest.findFirst({
+      where: { tenantId: req.tenantId, employeeId: targetId, section: sectionKey, status: 'PENDING' },
+      orderBy: { submittedAt: 'desc' },
+    });
+    if (pendingReq) {
+      req.params.requestId = pendingReq.id;
+      return approveProfileChangeRequest(req, res, next);
+    }
+
+    const approverName = req.user.name || req.user.email || 'HR';
+    const approverRole = req.user.role || 'HR';
+    const now = new Date();
+    const existingApprovals =
+      employee.pageApprovals && typeof employee.pageApprovals === 'object'
+        ? { ...employee.pageApprovals }
+        : {};
+    const existingSections =
+      existingApprovals.sections && typeof existingApprovals.sections === 'object'
+        ? { ...existingApprovals.sections }
+        : {};
+
+    existingSections[sectionKey] = {
+      approved: true,
+      approvedById: req.user.id,
+      approvedByName: approverName,
+      approvedByRole: approverRole,
+      approvedAt: now.toISOString(),
+    };
+    existingApprovals.sections = existingSections;
+
+    await prisma.$transaction(async (tx) => {
+      await tx.tenantUser.update({
+        where: { id: employee.id },
+        data: {
+          pageApprovals: existingApprovals,
+          profileApprovedById: req.user.id,
+          profileApprovedByName: approverName,
+          profileApprovedAt: now,
+        },
+      });
+
+      await tx.notification.create({
+        data: {
+          tenantId: req.tenantId,
+          recipientId: employee.id,
+          senderId: req.user.id,
+          type: 'PROFILE_SECTION_APPROVED',
+          title: `${SECTION_LABELS[sectionKey] || sectionKey} Approved`,
+          body: `${approverName} (${approverRole}) approved your ${SECTION_LABELS[sectionKey] || sectionKey} section.`,
+          entityType: 'PROFILE',
+          entityId: employee.id,
+        },
+      });
+    });
+
+    res.json({ message: `${SECTION_LABELS[sectionKey] || sectionKey} approved.` });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * POST /api/profile/:id/sections/:sectionKey/reject
+ * Rejects a pending section submission with mandatory rejection remarks.
+ */
+export async function rejectProfileSection(req, res, next) {
+  try {
+    const { id: targetId, sectionKey } = req.params;
+    const rejectionReason = String(req.body?.rejectionReason || req.body?.reason || '').trim();
+    if (!rejectionReason) {
+      return res.status(400).json({ error: 'Rejection remarks are required.' });
+    }
+
+    const employee = await prisma.tenantUser.findFirst({
+      where: { id: targetId, tenantId: req.tenantId, isDeleted: false },
+    });
+    if (!employee) return res.status(404).json({ error: 'Employee not found.' });
+
+    const perm = await canActorReviewTargetUser(req, employee);
+    if (!perm.allowed) {
+      return res.status(perm.statusCode || 403).json({ error: perm.error, code: perm.code });
+    }
+
+    const pendingReq = await prisma.profileChangeRequest.findFirst({
+      where: { tenantId: req.tenantId, employeeId: targetId, section: sectionKey, status: 'PENDING' },
+      orderBy: { submittedAt: 'desc' },
+    });
+    if (pendingReq) {
+      req.params.requestId = pendingReq.id;
+      return rejectProfileChangeRequest(req, res, next);
+    }
+
+    const reviewerName = req.user.name || req.user.email || 'HR';
+    const created = await prisma.$transaction(async (tx) => {
+      const rec = await tx.profileChangeRequest.create({
+        data: {
+          tenantId: req.tenantId,
+          employeeId: employee.id,
+          section: sectionKey,
+          sectionLabel: SECTION_LABELS[sectionKey] || sectionKey,
+          action: 'UPDATE',
+          oldValues: {},
+          newValues: {},
+          status: 'REJECTED',
+          submittedById: employee.id,
+          submittedByName: employee.name,
+          reviewedById: req.user.id,
+          reviewedByName: reviewerName,
+          reviewedByRole: req.user.role || 'HR',
+          reviewedAt: new Date(),
+          rejectionReason,
+        },
+      });
+      await tx.notification.create({
+        data: {
+          tenantId: req.tenantId,
+          recipientId: employee.id,
+          senderId: req.user.id,
+          type: 'PROFILE_CHANGE_REJECTED',
+          title: `${SECTION_LABELS[sectionKey] || sectionKey} Rejected`,
+          body: `${reviewerName} requested updates to ${SECTION_LABELS[sectionKey] || sectionKey}: "${rejectionReason}".`,
+          entityType: 'PROFILE',
+          entityId: rec.id,
+        },
+      });
+      return rec;
+    });
+
+    res.json({ message: 'Section submission rejected with remarks.', request: created });
+  } catch (err) {
     next(err);
   }
 }

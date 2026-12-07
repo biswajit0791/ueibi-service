@@ -617,3 +617,227 @@ test('5. Employment Tab & Ex-HR OTP Guest Reference Workflow (employee-only add 
   assert.equal(lockedOnboard.status, 403);
   assert.equal(lockedOnboard.json.code, 'PROFILE_HR_LOCKED');
 });
+
+
+test('6. HR Approval & Edit Workflow: post-approval edits via change requests (official untouched until HR approves)', async () => {
+  const beforeProfile = await api(`/profile/${employeeId}`, { token: empToken });
+  assert.equal(beforeProfile.status, 200);
+  const originalPersonalEmail = beforeProfile.json.user.personalEmail || '';
+
+  // 1) Employee submits a section edit to an already-approved Contact Details section
+  const submitReq = await api(`/profile/${employeeId}/change-requests`, {
+    method: 'POST',
+    token: empToken,
+    body: {
+      section: 'contact_details',
+      action: 'UPDATE',
+      values: {
+        personalEmail: 'new.personal@example.com',
+        phone: '9876500112',
+      },
+    },
+  });
+  assert.equal(submitReq.status, 201);
+  assert.equal(submitReq.json.request.status, 'PENDING');
+  const reqId1 = submitReq.json.request.id;
+
+  // Official approved profile data MUST remain unchanged until HR approves
+  const duringPending = await api(`/profile/${employeeId}`, { token: empToken });
+  assert.equal(duringPending.status, 200);
+  assert.equal(duringPending.json.user.personalEmail || '', originalPersonalEmail);
+  assert.ok((duringPending.json.approval.pendingChangeCount || 0) >= 1);
+
+  // Employee cannot approve or reject their own request
+  const selfApprove = await api(`/profile/change-requests/${reqId1}/approve`, {
+    method: 'POST',
+    token: empToken,
+  });
+  assert.equal(selfApprove.status, 403);
+
+  // HR sees the request in /profile/change-requests
+  const hrList = await api('/profile/change-requests?status=PENDING', { token: hrToken });
+  assert.equal(hrList.status, 200);
+  assert.ok(hrList.json.requests.some((r) => r.id === reqId1));
+
+  // HR rejection requires remarks
+  const badReject = await api(`/profile/change-requests/${reqId1}/reject`, {
+    method: 'POST',
+    token: hrToken,
+    body: { rejectionReason: '' },
+  });
+  assert.equal(badReject.status, 400);
+
+  // HR rejects with reason -> official values still unchanged
+  const goodReject = await api(`/profile/change-requests/${reqId1}/reject`, {
+    method: 'POST',
+    token: hrToken,
+    body: { rejectionReason: 'Please verify personal domain email' },
+  });
+  assert.equal(goodReject.status, 200);
+  assert.equal(goodReject.json.request.status, 'REJECTED');
+
+  const afterReject = await api(`/profile/${employeeId}`, { token: empToken });
+  assert.equal(afterReject.json.user.personalEmail || '', originalPersonalEmail);
+
+  // 2) Employee resubmits valid contact_details update and also edits Bank Details
+  const resubmitReq = await api(`/profile/${employeeId}/change-requests`, {
+    method: 'POST',
+    token: empToken,
+    body: {
+      section: 'contact_details',
+      action: 'UPDATE',
+      values: { personalEmail: 'verified.new@gmail.com' },
+    },
+  });
+  assert.equal(resubmitReq.status, 201);
+  const reqId2 = resubmitReq.json.request.id;
+
+  // Create a scoped HR user (OWN dataScope without target employee assignment) to confirm 403 enforcement
+  const scopedHr = await prisma.tenantUser.create({
+    data: {
+      tenantId,
+      email: `scoped-hr-${Date.now()}@prof.internal`,
+      passwordHash: 'hash',
+      name: 'Scoped HR',
+      role: 'HR',
+      status: 'ACTIVE',
+      mustChangePassword: false,
+      dataScope: {
+        create: {
+          tenantId,
+          scopeType: 'OWN',
+        },
+      },
+    },
+  });
+  const scopedHrToken = signToken({ userId: scopedHr.id, tenantId, role: 'HR' });
+
+  const scopedApproveBlocked = await api(`/profile/change-requests/${reqId2}/approve`, {
+    method: 'POST',
+    token: scopedHrToken,
+  });
+  assert.equal(scopedApproveBlocked.status, 403);
+
+  // Authorized HR approves -> official DB profile updates transactionally
+  const approveReq2 = await api(`/profile/change-requests/${reqId2}/approve`, {
+    method: 'POST',
+    token: hrToken,
+  });
+  assert.equal(approveReq2.status, 200);
+  assert.equal(approveReq2.json.request.status, 'APPROVED');
+
+  const afterApprove = await api(`/profile/${employeeId}`, { token: empToken });
+  assert.equal(afterApprove.json.user.personalEmail, 'verified.new@gmail.com');
+  assert.equal(afterApprove.json.approval.pendingChangeCount, 0);
+});
+
+
+test('7. Audit fixes: self-approval blocked, peer HR->HR blocked, independent sectionStatuses & onboarding fields persisted', async () => {
+  // 1) HR CANNOT self-approve their own profile page or section
+  const hrSelfPage = await api(`/profile/${hrId}/hr-approve-page`, {
+    method: 'POST',
+    token: hrToken,
+    body: { page: 'all' },
+  });
+  assert.equal(hrSelfPage.status, 403);
+
+  // HR sees NOT_SUBMITTED (never fake "Approved by HR (self)") on fresh HR profile
+  const hrSelfDossier = await api(`/profile/${hrId}`, { token: hrToken });
+  assert.equal(hrSelfDossier.status, 200);
+  assert.equal(hrSelfDossier.json.viewer.canApprovePage, false);
+  assert.equal(hrSelfDossier.json.approval.profileApproved, false);
+  assert.equal(hrSelfDossier.json.approval.overallStatus, 'NOT_SUBMITTED');
+  assert.equal(hrSelfDossier.json.approval.sectionStatuses.basic_info.status, 'NOT_SUBMITTED');
+  assert.equal(hrSelfDossier.json.approval.sectionStatuses.bank_details.status, 'NOT_SUBMITTED');
+
+  // 2) HR submits Basic Info -> peer HR cannot approve another HR, SUPER_ADMIN can
+  const hrSubmit = await api(`/profile/${hrId}/change-requests`, {
+    method: 'POST',
+    token: hrToken,
+    body: {
+      section: 'basic_info',
+      action: 'UPDATE',
+      values: { gender: 'Female', maritalStatus: 'Married', bloodGroup: 'O+', nationality: 'Indian' },
+    },
+  });
+  assert.equal(hrSubmit.status, 201);
+
+  const peerHr = await prisma.tenantUser.create({
+    data: {
+      tenantId,
+      email: `peerhr-${Date.now()}@prof.internal`,
+      passwordHash: 'hash',
+      name: 'Peer HR',
+      role: 'HR',
+      status: 'ACTIVE',
+      mustChangePassword: false,
+    },
+  });
+  const peerHrToken = signToken({ userId: peerHr.id, tenantId, role: 'HR' });
+
+  const peerApproveBlocked = await api(`/profile/${hrId}/sections/basic_info/approve`, {
+    method: 'POST',
+    token: peerHrToken,
+  });
+  assert.equal(peerApproveBlocked.status, 403);
+  assert.equal(peerApproveBlocked.json.code, 'HIGHER_APPROVER_REQUIRED');
+
+  // Super Admin approves ONLY basic_info -> bank_details/addresses stay NOT_SUBMITTED independently!
+  const saApproveSection = await api(`/profile/${hrId}/sections/basic_info/approve`, {
+    method: 'POST',
+    token: saToken,
+  });
+  assert.equal(saApproveSection.status, 200);
+
+  const afterHrApprove = await api(`/profile/${hrId}`, { token: hrToken });
+  assert.equal(afterHrApprove.status, 200);
+  assert.equal(afterHrApprove.json.user.gender, 'Female');
+  assert.equal(afterHrApprove.json.user.maritalStatus, 'Married');
+  assert.equal(afterHrApprove.json.user.bloodGroup, 'O+');
+  assert.equal(afterHrApprove.json.user.nationality, 'Indian');
+  assert.equal(afterHrApprove.json.approval.sectionStatuses.basic_info.status, 'APPROVED');
+  assert.equal(afterHrApprove.json.approval.sectionStatuses.basic_info.approvedByName, 'Vikram CMD');
+  assert.equal(afterHrApprove.json.approval.sectionStatuses.bank_details.status, 'NOT_SUBMITTED');
+  assert.equal(afterHrApprove.json.approval.sectionStatuses.addresses.status, 'NOT_SUBMITTED');
+
+  // 3) Onboarding endpoint (/employees/onboard) saves maritalStatus, nationality, alternatePhone & emergency details cleanly
+  const pwHash = await bcrypt.hash('Password@123', 10);
+  const newJoiner = await prisma.tenantUser.create({
+    data: {
+      tenantId,
+      email: `onb-joiner-${Date.now()}@prof.internal`,
+      passwordHash: pwHash,
+      name: 'Pravas Test',
+      role: 'EMPLOYEE',
+      status: 'ACTIVE',
+      mustChangePassword: false,
+      onboardingStatus: 'IN_PROGRESS',
+    },
+  });
+  const joinerToken = signToken({ userId: newJoiner.id, tenantId, role: 'EMPLOYEE' });
+  const onboardSave = await api('/employees/onboard', {
+    method: 'PATCH',
+    token: joinerToken,
+    body: {
+      gender: 'Male',
+      maritalStatus: 'Married',
+      bloodGroup: 'O+',
+      nationality: 'Indian',
+      personalEmail: 'pravas@example.com',
+      alternatePhone: '9090295887',
+      emergencyContactRelation: 'Father',
+      emergencyContactName: 'Pradeep Mohanty',
+      emergencyContactPhone: '7077834365',
+    },
+  });
+  assert.equal(onboardSave.status, 200);
+
+  const hrInspectJoiner = await api(`/profile/${newJoiner.id}`, { token: hrToken });
+  assert.equal(hrInspectJoiner.status, 200);
+  assert.equal(hrInspectJoiner.json.user.maritalStatus, 'Married');
+  assert.equal(hrInspectJoiner.json.user.nationality, 'Indian');
+  assert.equal(hrInspectJoiner.json.user.alternatePhone, '9090295887');
+  assert.equal(hrInspectJoiner.json.user.emergencyContactRelation, 'Father');
+  assert.equal(hrInspectJoiner.json.approval.sectionStatuses.basic_info.status, 'PENDING_APPROVAL');
+  assert.equal(hrInspectJoiner.json.approval.sectionStatuses.bank_details.status, 'NOT_SUBMITTED');
+});
