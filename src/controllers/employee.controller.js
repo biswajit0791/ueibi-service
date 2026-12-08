@@ -33,6 +33,11 @@ import {
   findDepartmentRecipients,
 } from '../services/onboarding.service.js';
 import { canCreateRole, getAllowedRoles } from '../lib/roleHierarchy.js';
+import {
+  canActorReviewTargetUser,
+  canActorModifyTargetProfile,
+} from '../services/profileApproval.service.js';
+import { submitSectionOrModificationWorkflow } from '../services/profileWorkflow.service.js';
 import { validatePasswordStrength } from '../lib/passwordPolicy.js';
 import { defaultTemplateVersion } from './invoiceTemplate.controller.js';
 import {
@@ -177,6 +182,7 @@ const PRIVILEGED_EMPLOYEE_SELECT = {
     },
   },
   educations: {
+    where: { approvalStatus: 'APPROVED' },
     select: {
       id: true,
       qualification: true,
@@ -1113,6 +1119,7 @@ export async function onboardEmployee(req, res, next) {
 
     const user = await prisma.tenantUser.findUnique({
       where: { id: userId },
+      include: { bankDetails: true },
     });
 
     if (!user || user.isDeleted) {
@@ -1123,22 +1130,7 @@ export async function onboardEmployee(req, res, next) {
       return res.status(403).json({ error: 'Exited employees cannot modify onboarding profile' });
     }
 
-    const callerRole = String(req.user.role || '').toUpperCase();
-    const bodyKeys = Object.keys(req.body || {});
-    const isPhotoOrPasswordOnly = bodyKeys.every((k) => ['profilePhoto', 'newPassword'].includes(k));
-    if (
-      (user.profileApproved || user.pageApprovals?.personal_info?.approved) &&
-      callerRole !== 'SUPER_ADMIN' &&
-      !isPhotoOrPasswordOnly
-    ) {
-      return res.status(403).json({
-        error: `Profile has already been approved by HR (${user.profileApprovedByName || 'HR'}). No further changes are allowed.`,
-        code: 'PROFILE_HR_LOCKED',
-      });
-    }
-
     // A first-time invited user must set a new secure password.
-    // For already-active employees (e.g. uploaded via Excel or updating profile), new password is optional.
     const isFirstTimeSetup = user.status === 'INVITED' || user.mustChangePassword;
     if (isFirstTimeSetup && (!newPassword || !newPassword.trim())) {
       return res.status(400).json({ error: 'New password is required to complete onboarding' });
@@ -1153,207 +1145,123 @@ export async function onboardEmployee(req, res, next) {
       newHash = await bcrypt.hash(newPassword.trim(), 10);
     }
 
-    const updated = await prisma.$transaction(async (tx) => {
-      // 1. Update user profile details
-      const u = await tx.tenantUser.update({
-        where: { id: userId },
-        data: {
-          passwordHash: newHash || undefined,
-          phone: phone || undefined,
-          alternatePhone: alternatePhone || undefined,
-          pan: pan ? pan.toUpperCase() : undefined,
-          aadhaar: aadhaar || undefined,
-          dob: dob ? new Date(dob) : undefined,
-          joinDate: user.joinDate ? undefined : (joinDate ? new Date(joinDate) : undefined),
-          gender: gender || undefined,
-          maritalStatus: maritalStatus || undefined,
-          bloodGroup: bloodGroup || undefined,
-          nationality: nationality || undefined,
-          personalEmail: personalEmail || undefined,
-          emergencyContact: emergencyContact || undefined,
-          emergencyContactRelation: emergencyContactRelation || undefined,
-          emergencyContactName: emergencyContactName || undefined,
-          emergencyContactPhone: emergencyContactPhone || undefined,
-          uan: uan || undefined,
-          esic: esic || undefined,
-          presentAddressLine1: presentAddressLine1 || undefined,
-          presentAddressLine2: presentAddressLine2 || undefined,
-          presentCity: presentCity || undefined,
-          presentState: presentState || undefined,
-          presentPincode: presentPincode || undefined,
-          permanentAddressLine1: permanentAddressLine1 || undefined,
-          permanentAddressLine2: permanentAddressLine2 || undefined,
-          permanentCity: permanentCity || undefined,
-          permanentState: permanentState || undefined,
-          permanentPincode: permanentPincode || undefined,
-          sameAsPresentAddress: typeof sameAsPresentAddress === 'boolean' ? sameAsPresentAddress : undefined,
-          linkedinUrl: linkedinUrl || undefined,
-          primarySkills: Array.isArray(primarySkills) ? primarySkills : undefined,
-          secondarySkills: Array.isArray(secondarySkills) ? secondarySkills : undefined,
-          profilePhoto: profilePhoto || undefined,
-          profileSnaps: profilePhoto ? [profilePhoto] : undefined,
-          docs: docs || undefined,
-          status: 'ACTIVE',
-          mustChangePassword: false,
+    // Build section-grouped submissions FIRST so locked/already-submitted sections reject BEFORE any mutation
+    const sectionPayloads = [];
+    const pickFields = (keys) => {
+      const obj = {};
+      for (const k of keys) {
+        if (parsed.data[k] !== undefined && parsed.data[k] !== null && parsed.data[k] !== '') {
+          obj[k] = parsed.data[k];
+        }
+      }
+      return obj;
+    };
+
+    const basicValues = pickFields(['dob', 'gender', 'maritalStatus', 'bloodGroup', 'nationality']);
+    if (Object.keys(basicValues).length > 0) sectionPayloads.push({ section: 'basic_info', action: 'UPDATE', values: basicValues });
+
+    const contactValues = pickFields(['personalEmail', 'phone', 'alternatePhone']);
+    if (Object.keys(contactValues).length > 0) sectionPayloads.push({ section: 'contact_details', action: 'UPDATE', values: contactValues });
+
+    const emergencyValues = pickFields(['emergencyContactRelation', 'emergencyContactName', 'emergencyContactPhone']);
+    if (Object.keys(emergencyValues).length > 0) sectionPayloads.push({ section: 'emergency_contact', action: 'UPDATE', values: emergencyValues });
+
+    const addrValues = pickFields([
+      'presentAddressLine1', 'presentAddressLine2', 'presentCity', 'presentState', 'presentPincode',
+      'permanentAddressLine1', 'permanentAddressLine2', 'permanentCity', 'permanentState', 'permanentPincode',
+    ]);
+    if (typeof sameAsPresentAddress === 'boolean') addrValues.sameAsPresentAddress = sameAsPresentAddress;
+    if (Object.keys(addrValues).length > 0) sectionPayloads.push({ section: 'addresses', action: 'UPDATE', values: addrValues });
+
+    const idValues = pickFields(['pan', 'aadhaar', 'uan', 'esic']);
+    if (Object.keys(idValues).length > 0) sectionPayloads.push({ section: 'identification_ids', action: 'UPDATE', values: idValues });
+
+    if (bankDetails && (bankDetails.bankName || bankDetails.accountNumber || bankDetails.ifscCode)) {
+      sectionPayloads.push({ section: 'bank_details', action: 'UPDATE', values: bankDetails });
+    }
+
+    const profValues = {};
+    if (linkedinUrl) profValues.linkedinUrl = linkedinUrl;
+    if (Array.isArray(primarySkills) && primarySkills.length > 0) profValues.primarySkills = primarySkills;
+    if (Array.isArray(secondarySkills) && secondarySkills.length > 0) profValues.secondarySkills = secondarySkills;
+    if (Object.keys(profValues).length > 0) sectionPayloads.push({ section: 'professional_info', action: 'UPDATE', values: profValues });
+
+    if (Array.isArray(nominees) && nominees.length > 0) {
+      sectionPayloads.push({ section: 'nominee_details', action: 'CREATE', values: { entries: nominees } });
+    }
+    if (Array.isArray(educationHistory) && educationHistory.length > 0) {
+      sectionPayloads.push({ section: 'education', action: 'CREATE', values: { entries: educationHistory } });
+    }
+    if (Array.isArray(workHistory) && workHistory.length > 0) {
+      sectionPayloads.push({
+        section: 'employment',
+        action: 'CREATE',
+        values: {
+          entries: workHistory.map((wh) => ({
+            ...wh,
+            endDate: wh.isCurrent || !wh.endDate ? '' : wh.endDate,
+          })),
         },
       });
+    }
+    if (Array.isArray(docs) && docs.length > 0) {
+      sectionPayloads.push({ section: 'supporting_documents', action: 'CREATE', values: { entries: docs } });
+    }
 
-      // 2. Upsert bank details if provided. Branch is optional on the forms but
-      // a non-null column, so a first save without one stores '' instead of
-      // failing the whole transaction.
-      if (bankDetails) {
-        await tx.bankDetails.upsert({
-          where: { userId },
-          update: {
-            bankName: bankDetails.bankName,
-            accountNumber: bankDetails.accountNumber,
-            ifscCode: bankDetails.ifscCode,
-            branchName: bankDetails.branchName ?? undefined,
-          },
-          create: {
-            userId,
-            bankName: bankDetails.bankName,
-            accountNumber: bankDetails.accountNumber,
-            ifscCode: bankDetails.ifscCode,
-            branchName: bankDetails.branchName || '',
-          },
-        });
-      }
+    // Submit all provided profile sections through the single staged workflow BEFORE activating
+    const submittedRequests = [];
+    for (const sp of sectionPayloads) {
+      const wfRes = await submitSectionOrModificationWorkflow({
+        req,
+        targetUser: user,
+        section: sp.section,
+        action: sp.action,
+        values: sp.values,
+      });
+      submittedRequests.push(wfRes.request);
+    }
 
-      // 3. Create education history entries if provided
-      if (educationHistory && Array.isArray(educationHistory) && educationHistory.length > 0) {
-        await tx.employeeEducation.deleteMany({ where: { userId } });
-        await Promise.all(
-          educationHistory.map((edu) => {
-            return tx.employeeEducation.create({
-              data: {
-                userId,
-                qualification: edu.qualification,
-                institutionName: edu.institutionName,
-                // Non-null columns: blank optional fields are stored as ''.
-                boardUniversity: edu.boardUniversity || '',
-                passingYear: edu.passingYear || '',
-                percentageCgpa: edu.percentageCgpa || null,
-              },
-            });
-          })
-        );
-      }
-
-      // 4. Create/append work history entries if provided
-      // Compliance rule: Existing submitted work history cannot be changed or deleted; only new records can be added
-      if (workHistory && Array.isArray(workHistory) && workHistory.length > 0) {
-        const existingHistories = await tx.workHistory.findMany({ where: { userId } });
-
-        for (const history of workHistory) {
-          const start = new Date(history.startDate);
-          const end = (history.isCurrent || !history.endDate) ? null : new Date(history.endDate);
-
-          // Check if this experience record already exists on file
-          const alreadyExists = existingHistories.some(
-            (eh) => eh.companyName.toLowerCase().trim() === history.companyName.toLowerCase().trim() &&
-                    new Date(eh.startDate).getTime() === start.getTime()
-          );
-
-          if (!alreadyExists) {
-            await tx.workHistory.create({
-              data: {
-                userId,
-                companyName: history.companyName.trim(),
-                designation: history.designation.trim(),
-                startDate: start,
-                endDate: end,
-                reasonForExit: history.reasonForExit ? history.reasonForExit.trim() : null,
-                remarks: history.remarks ? history.remarks.trim() : null,
-              },
-            });
-          }
-        }
-      }
-
-      // 5. Create nominees if supplied during onboarding
-      if (Array.isArray(nominees) && nominees.length > 0) {
-        for (const nom of nominees) {
-          if (!nom?.name || !nom?.relationship) continue;
-          await tx.employeeNominee.create({
-            data: {
-              tenantId: user.tenantId,
-              userId,
-              name: String(nom.name).trim(),
-              relationship: String(nom.relationship).trim(),
-              dob: nom.dob ? new Date(nom.dob) : null,
-              contactNumber: nom.contactNumber ? String(nom.contactNumber).trim() : null,
-              address: nom.address ? String(nom.address).trim() : null,
-            },
-          });
-        }
-      }
-
-      return u;
-    });
-
-    // Fetch full updated user with relations for socket payload
-    const fullUser = await prisma.tenantUser.findUnique({
-      where: { id: updated.id },
+    // Activate account / update password / avatar (official HR joinDate untouched unless initially blank)
+    const updated = await prisma.tenantUser.update({
+      where: { id: userId },
+      data: {
+        passwordHash: newHash || undefined,
+        joinDate: user.joinDate ? undefined : (joinDate ? new Date(joinDate) : undefined),
+        profilePhoto: profilePhoto || undefined,
+        profileSnaps: profilePhoto ? [profilePhoto] : undefined,
+        status: 'ACTIVE',
+        mustChangePassword: false,
+      },
       include: { bankDetails: true, workHistory: true, educations: true },
     });
 
-    // Emit live status update to all HR/admins in this tenant
     emitToTenant(user.tenantId, 'employee_status_updated', {
-      id: fullUser.id,
-      status: fullUser.status,
-      phone: fullUser.phone,
-      pan: fullUser.pan,
-      aadhaar: fullUser.aadhaar,
-      dob: fullUser.dob,
-      joinDate: fullUser.joinDate,
-      gender: fullUser.gender,
-      docs: fullUser.docs,
-      bankDetails: fullUser.bankDetails,
-      workHistory: fullUser.workHistory,
-      educations: fullUser.educations,
+      id: updated.id,
+      status: updated.status,
+      pendingSectionsSubmitted: submittedRequests.length,
     });
 
     res.json({
-      message: 'Onboarding completed successfully',
+      message: 'Onboarding details submitted for approval.',
+      pendingApprovalCount: submittedRequests.length,
+      requests: submittedRequests,
       user: {
         id: updated.id,
         email: updated.email,
         name: updated.name,
         status: updated.status,
         mustChangePassword: updated.mustChangePassword,
-        phone: updated.phone,
-        pan: updated.pan,
-        aadhaar: updated.aadhaar,
-        dob: updated.dob,
-        gender: updated.gender,
-        bloodGroup: updated.bloodGroup,
-        personalEmail: updated.personalEmail,
-        emergencyContact: updated.emergencyContact,
-        uan: updated.uan,
-        esic: updated.esic,
-        presentAddressLine1: updated.presentAddressLine1,
-        presentAddressLine2: updated.presentAddressLine2,
-        presentCity: updated.presentCity,
-        presentState: updated.presentState,
-        presentPincode: updated.presentPincode,
-        permanentAddressLine1: updated.permanentAddressLine1,
-        permanentAddressLine2: updated.permanentAddressLine2,
-        permanentCity: updated.permanentCity,
-        permanentState: updated.permanentState,
-        permanentPincode: updated.permanentPincode,
-        sameAsPresentAddress: updated.sameAsPresentAddress,
-        linkedinUrl: updated.linkedinUrl,
-        primarySkills: updated.primarySkills,
-        secondarySkills: updated.secondarySkills,
         profilePhoto: updated.profilePhoto,
         profileSnaps: updated.profileSnaps,
-        bankDetails: fullUser.bankDetails,
-        workHistory: fullUser.workHistory,
-        educations: fullUser.educations,
+        bankDetails: updated.bankDetails,
+        workHistory: updated.workHistory,
+        educations: updated.educations,
       },
     });
   } catch (err) {
+    if (err?.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message, code: err.code });
+    }
     next(err);
   }
 }
@@ -1559,7 +1467,7 @@ export async function getEmployee(req, res, next) {
       return res.status(400).json({ error: 'Invalid employee ID parameter', details: parsedParams.error.issues });
     }
     const { id } = parsedParams.data;
-    const isPrivileged = ['SUPER_ADMIN', 'ADMIN', 'HR'].includes(req.user.role);
+    const isPrivileged = ['SUPER_ADMIN', 'ADMIN', 'CMD', 'HR', 'FINANCE'].includes(req.user.role);
 
     const select = isPrivileged
       ? PRIVILEGED_EMPLOYEE_SELECT
@@ -1577,10 +1485,16 @@ export async function getEmployee(req, res, next) {
           managerId: true,
           joinDate: true,
           createdAt: true,
+          onboardingStatus: true,
         };
 
     const employee = await prisma.tenantUser.findFirst({
-      where: { id, tenantId: req.tenantId, isDeleted: false },
+      where: {
+        id,
+        tenantId: req.tenantId,
+        isDeleted: false,
+        ...(!isPrivileged && id !== req.user.id ? { onboardingStatus: 'COMPLETED', status: 'ACTIVE' } : {}),
+      },
       select,
     });
 
@@ -3256,11 +3170,17 @@ export async function updateEmployee(req, res, next) {
     const updates = { ...parsed.data };
 
     const existing = await prisma.tenantUser.findFirst({
-      where: { id, tenantId },
+      where: { id, tenantId, isDeleted: false },
+      include: { bankDetails: true },
     });
 
     if (!existing) {
       return res.status(404).json({ error: 'Employee not found' });
+    }
+
+    const modPerm = await canActorModifyTargetProfile(req, existing);
+    if (!modPerm.allowed) {
+      return res.status(modPerm.statusCode || 403).json({ error: modPerm.error, code: modPerm.code });
     }
 
     // ── Handover check for Department Switch ────────────────────────────────
@@ -3412,15 +3332,11 @@ export async function updateEmployee(req, res, next) {
         if (cleanPan.startsWith('XXXXXX') || cleanPan.includes('*') || cleanPan.includes('•')) {
           delete updates.pan; // retain existing.pan
         } else if (cleanPan !== (existing.pan || '')) {
-          // If PAN is actually being modified on an already verified profile:
-          if (existing.isVerified) {
-            if (req.user?.role !== 'SUPER_ADMIN') {
-              return res.status(403).json({
-                error: 'Cannot modify PAN on a verified employee profile. Identity document is locked. Only SUPER_ADMIN may reset verification status.',
-                code: 'VERIFIED_PAN_LOCKED',
-              });
-            }
-            // SUPER_ADMIN override: allow updating PAN
+          if (existing.isVerified && req.user?.role !== 'SUPER_ADMIN' && existing.id === req.user.id) {
+            return res.status(403).json({
+              error: 'You cannot directly modify PAN on your own verified profile.',
+              code: 'SELF_APPROVAL_FORBIDDEN',
+            });
           }
           updates.pan = cleanPan;
         } else {
@@ -3448,9 +3364,8 @@ export async function updateEmployee(req, res, next) {
       if (updates[k] === '') updates[k] = null;
     }
 
-    // ── Nested relation writes (bank, work history, education) ──────────────
-    // These are handled separately via their own Prisma models, not as
-    // columns on TenantUser, so we extract them before the main update.
+    // Route profile section modifications cleanly through the Role Hierarchy workflow & audit log.
+    // Approved/official values remain untouched until higher-authority approval (unless auto-applied by SUPER_ADMIN).
     const bankDetailsPayload = updates.bankDetails;
     delete updates.bankDetails;
     const workHistoryPayload = updates.workHistory;
@@ -3458,87 +3373,141 @@ export async function updateEmployee(req, res, next) {
     const educationHistoryPayload = updates.educationHistory;
     delete updates.educationHistory;
 
-    const updated = await prisma.$transaction(async (tx) => {
-      // 1. Update the main TenantUser record
-      const user = await tx.tenantUser.update({
+    const sectionMapping = {
+      current_employment: [
+        'name', 'employeeId', 'designation', 'department', 'band',
+        'officeLocation', 'empType', 'status', 'managerId',
+        'joinDate', 'confirmationDate', 'probationPeriodMonths',
+      ],
+      basic_info: ['dob', 'gender', 'maritalStatus', 'bloodGroup', 'nationality'],
+      contact_details: ['personalEmail', 'phone', 'alternatePhone'],
+      emergency_contact: ['emergencyContactRelation', 'emergencyContactName', 'emergencyContactPhone'],
+      addresses: [
+        'presentAddressLine1', 'presentAddressLine2', 'presentCity', 'presentState', 'presentPincode',
+        'sameAsPresentAddress', 'permanentAddressLine1', 'permanentAddressLine2', 'permanentCity', 'permanentState', 'permanentPincode',
+      ],
+      identification_ids: ['pan', 'aadhaar', 'uan', 'pfNumber', 'esic'],
+      professional_info: ['linkedinUrl', 'primarySkills', 'secondarySkills', 'profileSummary'],
+    };
+
+    const sectionRequests = [];
+    for (const [secKey, keys] of Object.entries(sectionMapping)) {
+      const secVals = {};
+      for (const k of keys) {
+        if (updates[k] !== undefined) {
+          secVals[k] = updates[k];
+          delete updates[k];
+        }
+      }
+      if (Object.keys(secVals).length > 0) {
+        try {
+          const wf = await submitSectionOrModificationWorkflow({
+            req,
+            targetUser: existing,
+            section: secKey,
+            action: 'UPDATE',
+            values: secVals,
+            remarks: req.body?.remarks || '',
+          });
+          sectionRequests.push(wf);
+        } catch (wfErr) {
+          if (!String(wfErr?.message || '').includes('No changes detected')) throw wfErr;
+        }
+      }
+    }
+
+    if (bankDetailsPayload && typeof bankDetailsPayload === 'object') {
+      const hasBank = bankDetailsPayload.bankName || bankDetailsPayload.accountNumber || bankDetailsPayload.ifscCode || bankDetailsPayload.branchName;
+      if (hasBank) {
+        try {
+          const wf = await submitSectionOrModificationWorkflow({
+            req,
+            targetUser: existing,
+            section: 'bank_details',
+            action: 'UPDATE',
+            values: bankDetailsPayload,
+            remarks: req.body?.remarks || '',
+          });
+          sectionRequests.push(wf);
+        } catch (wfErr) {
+          if (!String(wfErr?.message || '').includes('No changes detected')) throw wfErr;
+        }
+      }
+    }
+
+    if (Array.isArray(workHistoryPayload) && workHistoryPayload.length > 0) {
+      const wf = await submitSectionOrModificationWorkflow({
+        req,
+        targetUser: existing,
+        section: 'employment',
+        action: 'CREATE',
+        values: { entries: workHistoryPayload },
+        remarks: req.body?.remarks || '',
+      });
+      sectionRequests.push(wf);
+    }
+
+    if (Array.isArray(educationHistoryPayload) && educationHistoryPayload.length > 0) {
+      const wf = await submitSectionOrModificationWorkflow({
+        req,
+        targetUser: existing,
+        section: 'education',
+        action: 'CREATE',
+        values: { entries: educationHistoryPayload },
+        remarks: req.body?.remarks || '',
+      });
+      sectionRequests.push(wf);
+    }
+
+    // Remaining non-section metadata fields (e.g. email, annualEvaluation, ueibiNotes, docs)
+    const remainingKeys = Object.keys(updates).filter((k) => updates[k] !== undefined);
+    let updated = null;
+    if (remainingKeys.length > 0) {
+      updated = await prisma.$transaction(async (tx) => {
+        const u = await tx.tenantUser.update({
+          where: { id },
+          data: updates,
+          select: PRIVILEGED_EMPLOYEE_SELECT,
+        });
+        await tx.profileAuditLog.create({
+          data: {
+            tenantId,
+            employeeId: id,
+            sectionKey: 'administrative',
+            action: 'HR_MODIFIED',
+            actorId: req.user.id,
+            actorName: req.user.name || req.user.email || 'HR',
+            actorRole: String(req.user.role || 'HR').toUpperCase(),
+            newData: updates,
+          },
+        });
+        return u;
+      });
+    } else {
+      updated = await prisma.tenantUser.findUnique({
         where: { id },
-        data: updates,
         select: PRIVILEGED_EMPLOYEE_SELECT,
       });
+    }
 
-      // 2. Bank details — upsert (create if missing, update if exists)
-      if (bankDetailsPayload && typeof bankDetailsPayload === 'object') {
-        const hasBankData = bankDetailsPayload.bankName || bankDetailsPayload.accountNumber || bankDetailsPayload.ifscCode || bankDetailsPayload.branchName;
-        if (hasBankData) {
-          await tx.bankDetails.upsert({
-            where: { userId: id },
-            create: {
-              userId: id,
-              bankName: bankDetailsPayload.bankName || '',
-              accountNumber: bankDetailsPayload.accountNumber || '',
-              ifscCode: bankDetailsPayload.ifscCode || '',
-              branchName: bankDetailsPayload.branchName || '',
-            },
-            update: {
-              ...(bankDetailsPayload.bankName !== undefined && { bankName: bankDetailsPayload.bankName }),
-              ...(bankDetailsPayload.accountNumber !== undefined && { accountNumber: bankDetailsPayload.accountNumber }),
-              ...(bankDetailsPayload.ifscCode !== undefined && { ifscCode: bankDetailsPayload.ifscCode }),
-              ...(bankDetailsPayload.branchName !== undefined && { branchName: bankDetailsPayload.branchName }),
-            },
-          });
-        }
-      }
-
-      // 3. Work history — delete-and-recreate (replaces all entries)
-      if (Array.isArray(workHistoryPayload)) {
-        await tx.workHistory.deleteMany({ where: { userId: id } });
-        if (workHistoryPayload.length > 0) {
-          await tx.workHistory.createMany({
-            data: workHistoryPayload.map((wh) => ({
-              userId: id,
-              companyName: wh.companyName,
-              designation: wh.designation,
-              startDate: new Date(wh.startDate),
-              endDate: wh.endDate ? new Date(wh.endDate) : null,
-              reasonForExit: wh.reasonForExit || null,
-              remarks: wh.remarks || null,
-            })),
-          });
-        }
-      }
-
-      // 4. Education history — delete-and-recreate (replaces all entries)
-      if (Array.isArray(educationHistoryPayload)) {
-        await tx.employeeEducation.deleteMany({ where: { userId: id } });
-        if (educationHistoryPayload.length > 0) {
-          await tx.employeeEducation.createMany({
-            data: educationHistoryPayload.map((edu) => ({
-              userId: id,
-              qualification: edu.qualification,
-              institutionName: edu.institutionName,
-              boardUniversity: edu.boardUniversity || '',
-              passingYear: edu.passingYear || '',
-              percentageCgpa: edu.percentageCgpa || null,
-            })),
-          });
-        }
-      }
-
-      // Re-fetch with full relations after nested writes
-      return tx.tenantUser.findUnique({
-        where: { id },
-        select: PRIVILEGED_EMPLOYEE_SELECT,
-      });
-    });
-
-    // Notify connected clients of the update (useful if status/name changed)
     emitToTenant(tenantId, 'employee_status_updated', {
       id: updated.id,
       status: updated.status,
     });
 
-    res.json({ message: 'Employee updated successfully', user: formatEmployeeResponse(updated) });
+    const hasPending = sectionRequests.some((r) => !r.autoApplied);
+    res.json({
+      message: hasPending
+        ? 'Employee modification submitted for higher-authority approval. Existing official details remain unchanged until approved.'
+        : 'Employee updated successfully',
+      pendingApproval: hasPending,
+      requests: sectionRequests.map((r) => r.request),
+      user: formatEmployeeResponse(updated),
+    });
   } catch (err) {
+    if (err?.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message, code: err.code });
+    }
     next(err);
   }
 }
@@ -4307,15 +4276,38 @@ export async function verifyEmployee(req, res, next) {
       return res.status(400).json({ error: 'Cannot verify an employee who has already exited the company' });
     }
 
-    const verified = await prisma.tenantUser.update({
-      where: { id },
-      data: {
-        status: 'ACTIVE',
-        isVerified: true,
-        verificationStatus: 'VERIFIED',
-        verifiedAt: new Date(),
-        verifiedBy: req.user.id,
-      },
+    const reviewCheck = await canActorReviewTargetUser(req, employee);
+    if (!reviewCheck.allowed) {
+      return res.status(reviewCheck.statusCode || 403).json({ error: reviewCheck.error, code: reviewCheck.code });
+    }
+
+    const verified = await prisma.$transaction(async (tx) => {
+      const upd = await tx.tenantUser.update({
+        where: { id },
+        data: {
+          status: 'ACTIVE',
+          isVerified: true,
+          verificationStatus: 'VERIFIED',
+          verifiedAt: new Date(),
+          verifiedBy: req.user.id,
+        },
+      });
+      await tx.profileAuditLog.create({
+        data: {
+          tenantId: req.tenantId,
+          employeeId: id,
+          sectionKey: 'profile_verification',
+          action: 'APPROVED',
+          actorId: req.user.id,
+          actorName: req.user.name || req.user.email || 'HR',
+          actorRole: String(req.user.role || 'HR').toUpperCase(),
+          approverId: req.user.id,
+          approverName: req.user.name || req.user.email || 'HR',
+          approverRole: String(req.user.role || 'HR').toUpperCase(),
+          remarks: 'Employee profile marked verified',
+        },
+      });
+      return upd;
     });
 
     // Notify via Socket.io

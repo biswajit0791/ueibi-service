@@ -104,9 +104,9 @@ export async function updateMyHubProfile(req, res, next) {
       });
     }
 
-    const { name, hubBio, hubBirthday, profileSnaps } = parsed.data;
+    const { hubBio, hubBirthday, profileSnaps } = parsed.data;
     const data = {};
-    if (name !== undefined) data.name = name.trim();
+    // Full Name is an HR-managed top-row identity field — never silently mutated from Hub.
     if (hubBio !== undefined) data.hubBio = hubBio;
     if (hubBirthday !== undefined) data.hubBirthday = hubBirthday ? hubBirthday.trim() : null;
     if (profileSnaps !== undefined) data.profileSnaps = profileSnaps;

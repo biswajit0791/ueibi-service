@@ -12,9 +12,15 @@ import { getPeriodMetadata } from './appraisal.controller.js';
 import {
   computeProfileApprovalState,
   canActorReviewTargetUser,
+  canActorModifyTargetProfile,
+  resolveNextApproverForProfileSubmission,
   sectionHasOfficialData,
   SECTION_META,
 } from '../services/profileApproval.service.js';
+import {
+  submitSectionOrModificationWorkflow,
+  approveProfileRequestWorkflow,
+} from '../services/profileWorkflow.service.js';
 
 // Pages controlled strictly by Super Admin (employees and regular HR cannot grant/revoke these)
 export const SUPER_ADMIN_ONLY_MODULES = new Set([
@@ -296,8 +302,8 @@ export async function getProfileDossier(req, res, next) {
     const tenantId = req.tenantId;
     const financialYear = req.query.financialYear || getPeriodMetadata('ANNUAL', new Date()).name;
 
-    // Fetch attachments + Company Progress data in parallel
-    const [goals, projectContribs, trainings, achievements, incidents, appreciations, cxoAppreciations, changeRequests] =
+    // Fetch attachments + Company Progress data + section states + audit logs in parallel
+    const [goals, projectContribs, trainings, achievements, incidents, appreciations, cxoAppreciations, changeRequests, sectionStates, auditLogs] =
       await Promise.all([
         prisma.goal.findMany({
           where: {
@@ -350,6 +356,14 @@ export async function getProfileDossier(req, res, next) {
         prisma.profileChangeRequest.findMany({
           where: { tenantId, employeeId: targetUser.id },
           orderBy: [{ status: 'asc' }, { submittedAt: 'desc' }],
+        }),
+        prisma.profileSectionState.findMany({
+          where: { tenantId, employeeId: targetUser.id },
+        }),
+        prisma.profileAuditLog.findMany({
+          where: { tenantId, employeeId: targetUser.id },
+          orderBy: { createdAt: 'desc' },
+          take: 80,
         }),
       ]);
 
@@ -530,17 +544,37 @@ export async function getProfileDossier(req, res, next) {
 
     const access = await computeAccessSectionPayload(req, ctx);
 
+    const [reviewPerm, modPerm, approverChain] = await Promise.all([
+      canActorReviewTargetUser(req, targetUser),
+      canActorModifyTargetProfile(req, targetUser),
+      resolveNextApproverForProfileSubmission({
+        tenantId,
+        targetUser,
+        submittedByUser: isSelf ? targetUser : req.user,
+      }),
+    ]);
+
+    const canReviewProfile = Boolean(reviewPerm.allowed);
+    const canModifySections = Boolean(modPerm.allowed);
+    const canSeePending = Boolean(isSelf || canReviewProfile || canModifySections);
+
+    const visibleChangeRequests = canSeePending ? (changeRequests || []) : [];
+
     const approval = computeProfileApprovalState({
       targetUser,
       approverUser: ctx.approverUser,
-      changeRequests: changeRequests || [],
+      sectionStates: sectionStates || [],
+      changeRequests: visibleChangeRequests,
       nominees: targetUser.nominees || [],
       educations: targetUser.educations || [],
       certifications: targetUser.certifications || [],
       workHistory,
+      canSeePending,
     });
-    const reviewPerm = await canActorReviewTargetUser(req, targetUser);
-    const canReviewProfile = Boolean(reviewPerm.allowed);
+
+    const hasSelfEditableSection = Object.values(approval.sectionStatuses || {}).some(
+      (s) => Boolean(s.canEmployeeEdit)
+    );
 
     res.json({
       viewer: {
@@ -551,13 +585,19 @@ export async function getProfileDossier(req, res, next) {
         canApprovePage: canReviewProfile,
         canApproveSections: canReviewProfile,
         canReviewChangeRequests: canReviewProfile,
-        canEditHrHeader: isHrOrAdmin,
+        canModifySections,
+        canEditHrHeader: canModifySections,
         canRevealSensitive,
-        canEditSelfFields: isSelf,
-        canEditProfileButton: isSelf || isHrOrAdmin,
+        canEditSelfFields: isSelf && hasSelfEditableSection,
+        canEditProfileButton: Boolean((isSelf && hasSelfEditableSection) || canModifySections),
       },
       approval,
-      changeRequests: changeRequests || [],
+      approvalChain: {
+        primaryApprover: approverChain.primaryApprover,
+        delegatedFrom: approverChain.delegatedFrom,
+      },
+      changeRequests: visibleChangeRequests,
+      auditLogs: canSeePending ? (auditLogs || []) : [],
       user: {
         id: targetUser.id,
         tenantId: targetUser.tenantId,
@@ -704,141 +744,123 @@ export async function updateSelfProfile(req, res, next) {
       }
     }
 
+    // Photo update does not require profile approval workflow, but is audited
     const isPhotoOnly = bodyKeys.length === 1 && bodyKeys[0] === 'profilePhoto';
-    const isSummaryOnly = bodyKeys.length === 1 && bodyKeys[0] === 'profileSummary';
-    if (!isPhotoOnly && !isSummaryOnly) {
-      assertEditableSelfSection(ctx.targetUser, 'personal_info', ctx.approverName);
-    }
-
-    const updateData = {};
-    const strFields = [
-      'dob',
-      'gender',
-      'maritalStatus',
-      'bloodGroup',
-      'nationality',
-      'personalEmail',
-      'phone',
-      'alternatePhone',
-      'emergencyContact',
-      'emergencyContactRelation',
-      'emergencyContactName',
-      'emergencyContactPhone',
-      'presentAddressLine1',
-      'presentAddressLine2',
-      'presentCity',
-      'presentState',
-      'presentPincode',
-      'permanentAddressLine1',
-      'permanentAddressLine2',
-      'permanentCity',
-      'permanentState',
-      'permanentPincode',
-      'uan',
-      'pfNumber',
-      'esic',
-      'linkedinUrl',
-      'profilePhoto',
-      'profileSummary',
-    ];
-
-    for (const f of strFields) {
-      if (Object.prototype.hasOwnProperty.call(body, f)) {
-        if (f === 'dob') {
-          updateData.dob = body.dob ? new Date(body.dob) : null;
-        } else if (f === 'personalEmail') {
-          updateData.personalEmail = body.personalEmail ? String(body.personalEmail).trim().toLowerCase() : null;
-        } else {
-          updateData[f] = body[f] === null ? null : String(body[f]).trim();
-        }
-      }
-    }
-
-    if (Object.prototype.hasOwnProperty.call(body, 'sameAsPresentAddress')) {
-      updateData.sameAsPresentAddress = Boolean(body.sameAsPresentAddress);
-      if (updateData.sameAsPresentAddress) {
-        updateData.permanentAddressLine1 = updateData.presentAddressLine1 ?? ctx.targetUser.presentAddressLine1;
-        updateData.permanentAddressLine2 = updateData.presentAddressLine2 ?? ctx.targetUser.presentAddressLine2;
-        updateData.permanentCity = updateData.presentCity ?? ctx.targetUser.presentCity;
-        updateData.permanentState = updateData.presentState ?? ctx.targetUser.presentState;
-        updateData.permanentPincode = updateData.presentPincode ?? ctx.targetUser.presentPincode;
-      }
-    }
-
-    if (body.pan && !/^([A-Z]{5}\*{4}[A-Z]|X{6}[0-9]{3,4}[A-Z]?)$/i.test(String(body.pan).trim())) {
-      const cleanPan = String(body.pan).trim().toUpperCase();
-      if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(cleanPan)) {
-        return res.status(400).json({ error: 'PAN must follow format ABCDE1234F.' });
-      }
-      updateData.pan = cleanPan;
-    }
-    if (body.aadhaar && !/^(X{4}-X{4}-\d{4}|X{8}\d{4}|[•*]{8}\d{4})$/i.test(String(body.aadhaar).trim())) {
-      const cleanAadhaar = String(body.aadhaar).replace(/[\s-]/g, '');
-      if (!/^\d{12}$/.test(cleanAadhaar) || /^(\d)\1{11}$/.test(cleanAadhaar)) {
-        return res.status(400).json({ error: 'Aadhaar must be a valid 12-digit number.' });
-      }
-      updateData.aadhaar = cleanAadhaar;
-    }
-
-    if (body.emergencyContactName || body.emergencyContactPhone || body.emergencyContactRelation) {
-      const n = updateData.emergencyContactName ?? ctx.targetUser.emergencyContactName ?? '';
-      const r = updateData.emergencyContactRelation ?? ctx.targetUser.emergencyContactRelation ?? '';
-      const p = updateData.emergencyContactPhone ?? ctx.targetUser.emergencyContactPhone ?? '';
-      updateData.emergencyContact = [n, r ? `(${r})` : '', p].filter(Boolean).join(' ').trim() || undefined;
-    }
-
-    if (body.profilePhoto) {
-      updateData.profileSnaps = [String(body.profilePhoto).trim()];
-    }
-
-    await prisma.$transaction(async (tx) => {
-      if (Object.keys(updateData).length > 0) {
+    if (isPhotoOnly) {
+      const photoUrl = body.profilePhoto ? String(body.profilePhoto).trim() : null;
+      await prisma.$transaction(async (tx) => {
         await tx.tenantUser.update({
           where: { id: ctx.targetUser.id },
-          data: updateData,
+          data: {
+            profilePhoto: photoUrl,
+            ...(photoUrl ? { profileSnaps: [photoUrl] } : {}),
+          },
         });
-      }
+        await tx.profileAuditLog.create({
+          data: {
+            tenantId: req.tenantId,
+            employeeId: ctx.targetUser.id,
+            sectionKey: 'basic_info',
+            action: 'PHOTO_UPDATED',
+            actorId: ctx.actorId,
+            actorName: req.user.name || req.user.email || 'User',
+            actorRole: ctx.actorRole,
+            previousData: { profilePhoto: ctx.targetUser.profilePhoto || null },
+            newData: { profilePhoto: photoUrl },
+          },
+        });
+      });
+      return res.json({ message: 'Profile photo updated successfully.' });
+    }
 
-      if (body.bankDetails && typeof body.bankDetails === 'object') {
-        const { bankName, accountNumber, ifscCode, branchName } = body.bankDetails;
-        const cleanAcct = String(accountNumber || '').trim();
-        const cleanIfsc = String(ifscCode || '').trim().toUpperCase();
-        const cleanBank = String(bankName || '').trim();
-        if (cleanBank || cleanAcct || cleanIfsc) {
-          const acctMasked = cleanAcct.includes('*');
-          const ifscMasked = cleanIfsc.includes('*');
-          const finalAcct = acctMasked ? ctx.targetUser.bankDetails?.accountNumber : cleanAcct;
-          const finalIfsc = ifscMasked ? ctx.targetUser.bankDetails?.ifscCode : cleanIfsc;
-          if (!cleanBank || !finalAcct || !finalIfsc) {
-            throw Object.assign(new Error('Bank name, account number, and IFSC code are required.'), { statusCode: 400 });
-          }
-          if (!/^\d{9,18}$/.test(finalAcct)) {
-            throw Object.assign(new Error('Account number must be 9 to 18 digits.'), { statusCode: 400 });
-          }
-          if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(finalIfsc)) {
-            throw Object.assign(new Error('IFSC code must look like SBIN0001234.'), { statusCode: 400 });
-          }
-          await tx.bankDetails.upsert({
-            where: { userId: ctx.targetUser.id },
-            update: {
-              bankName: cleanBank,
-              accountNumber: finalAcct,
-              ifscCode: finalIfsc,
-              branchName: branchName ? String(branchName).trim() : '',
-            },
-            create: {
-              userId: ctx.targetUser.id,
-              bankName: cleanBank,
-              accountNumber: finalAcct,
-              ifscCode: finalIfsc,
-              branchName: branchName ? String(branchName).trim() : '',
-            },
-          });
+    // Group submitted keys by section and route each section through the staged workflow
+    const sectionBuckets = {
+      basic_info: {},
+      contact_details: {},
+      emergency_contact: {},
+      addresses: {},
+      identification_ids: {},
+      professional_info: {},
+    };
+    const fieldToSection = {
+      dob: 'basic_info',
+      gender: 'basic_info',
+      maritalStatus: 'basic_info',
+      bloodGroup: 'basic_info',
+      nationality: 'basic_info',
+      personalEmail: 'contact_details',
+      phone: 'contact_details',
+      alternatePhone: 'contact_details',
+      emergencyContactRelation: 'emergency_contact',
+      emergencyContactName: 'emergency_contact',
+      emergencyContactPhone: 'emergency_contact',
+      presentAddressLine1: 'addresses',
+      presentAddressLine2: 'addresses',
+      presentCity: 'addresses',
+      presentState: 'addresses',
+      presentPincode: 'addresses',
+      sameAsPresentAddress: 'addresses',
+      permanentAddressLine1: 'addresses',
+      permanentAddressLine2: 'addresses',
+      permanentCity: 'addresses',
+      permanentState: 'addresses',
+      permanentPincode: 'addresses',
+      pan: 'identification_ids',
+      aadhaar: 'identification_ids',
+      uan: 'identification_ids',
+      pfNumber: 'identification_ids',
+      esic: 'identification_ids',
+      profileSummary: 'professional_info',
+      linkedinUrl: 'professional_info',
+    };
+
+    for (const [k, v] of Object.entries(body)) {
+      const sec = fieldToSection[k];
+      if (sec) sectionBuckets[sec][k] = v;
+    }
+
+    const submissions = [];
+    for (const [secKey, secValues] of Object.entries(sectionBuckets)) {
+      if (Object.keys(secValues).length === 0) continue;
+      submissions.push({ section: secKey, action: 'UPDATE', values: secValues });
+    }
+    if (body.bankDetails && typeof body.bankDetails === 'object') {
+      submissions.push({ section: 'bank_details', action: 'UPDATE', values: body.bankDetails });
+    }
+    if (Array.isArray(body.docs)) {
+      submissions.push({ section: 'supporting_documents', action: 'CREATE', values: { entries: body.docs } });
+    }
+
+    if (submissions.length === 0) {
+      return res.status(400).json({ error: 'No editable profile section fields were supplied.' });
+    }
+
+    const results = [];
+    for (const item of submissions) {
+      try {
+        const r = await submitSectionOrModificationWorkflow({
+          req,
+          targetUser: ctx.targetUser,
+          section: item.section,
+          action: item.action,
+          values: item.values,
+        });
+        results.push(r.request);
+      } catch (wfErr) {
+        if (submissions.length === 1 || !String(wfErr?.message || '').includes('No changes detected')) {
+          throw wfErr;
         }
       }
-    });
+    }
+    if (results.length === 0) {
+      return res.status(400).json({ error: 'No changes detected compared to current official information.' });
+    }
 
-    res.json({ message: 'Profile saved successfully.' });
+    res.json({
+      message: 'Profile details submitted for approval. Existing official profile remains unchanged until reviewed.',
+      pendingApproval: results.some((r) => r.status === 'PENDING'),
+      requests: results,
+    });
   } catch (err) {
     if (err?.statusCode) {
       return res.status(err.statusCode).json({ error: err.message, code: err.code });
@@ -849,70 +871,76 @@ export async function updateSelfProfile(req, res, next) {
 
 /**
  * PATCH /api/profile/:id/hr-header
- * HR / Admin edits top-row & Current Employment fields (Name, Emp ID, Designation, Dept, Location, Manager, DOJ, Type, Grade, Probation, Confirmation).
+ * HR / Admin modifies top-row & Current Employment fields.
+ * Routes modifications through the Role Hierarchy workflow & audit trail without silently overwriting approved records.
  */
 export async function updateHrHeaderProfile(req, res, next) {
   try {
     const ctx = await resolveProfileContext(req, req.params.id);
     if (ctx.errorStatus) return res.status(ctx.errorStatus).json({ error: ctx.error });
-    if (!ctx.isHrOrAdmin) {
-      return res.status(403).json({ error: 'Only authorized HR or Admin users can edit top-row employment identity.' });
-    }
-    if (
-      (isPageApproved(ctx.targetUser, 'personal_info') || isPageApproved(ctx.targetUser, 'employment')) &&
-      ctx.actorRole !== 'SUPER_ADMIN'
-    ) {
-      return res.status(403).json({
-        error: `Current employment has already been approved by HR (${ctx.approverName || 'HR'}). No further changes are allowed.`,
-        code: 'PROFILE_HR_LOCKED',
-      });
+    const modCheck = await canActorModifyTargetProfile(req, ctx.targetUser);
+    if (!modCheck.allowed) {
+      return res.status(modCheck.statusCode || 403).json({ error: modCheck.error, code: modCheck.code });
     }
 
     const body = req.body || {};
-    const data = {};
-    if (typeof body.name === 'string' && body.name.trim()) data.name = body.name.trim();
-    if (Object.prototype.hasOwnProperty.call(body, 'employeeId')) data.employeeId = body.employeeId ? String(body.employeeId).trim() : null;
-    if (typeof body.designation === 'string') data.designation = body.designation.trim() || null;
-    if (typeof body.department === 'string') data.department = body.department.trim() || null;
-    if (typeof body.band === 'string') data.band = body.band.trim() || null;
-    if (typeof body.officeLocation === 'string') data.officeLocation = body.officeLocation.trim() || null;
-    if (typeof body.phone === 'string') data.phone = body.phone.trim() || null;
-    if (body.empType && ['PERMANENT', 'CONTRACT', 'PROBATION', 'INTERN', 'PART_TIME'].includes(body.empType)) {
-      data.empType = body.empType;
-    }
-    if (body.status && ['ACTIVE', 'INVITED', 'EXITED'].includes(body.status)) {
-      data.status = body.status;
-    }
-    if (Object.prototype.hasOwnProperty.call(body, 'managerId')) {
-      if (body.managerId === ctx.targetUser.id) {
-        return res.status(400).json({ error: 'Employee cannot be their own reporting manager.' });
-      }
-      data.managerId = body.managerId || null;
-    }
-    if (Object.prototype.hasOwnProperty.call(body, 'joinDate')) {
-      data.joinDate = body.joinDate ? new Date(body.joinDate) : null;
-    }
-    if (Object.prototype.hasOwnProperty.call(body, 'confirmationDate')) {
-      data.confirmationDate = body.confirmationDate ? new Date(body.confirmationDate) : null;
-    }
-    if (Object.prototype.hasOwnProperty.call(body, 'probationPeriodMonths')) {
-      data.probationPeriodMonths = body.probationPeriodMonths !== '' && body.probationPeriodMonths !== null ? Number(body.probationPeriodMonths) : null;
+    const values = {};
+    const allowedKeys = [
+      'name', 'employeeId', 'designation', 'department', 'band',
+      'officeLocation', 'empType', 'status', 'managerId',
+      'joinDate', 'confirmationDate', 'probationPeriodMonths',
+    ];
+    for (const k of allowedKeys) {
+      if (Object.prototype.hasOwnProperty.call(body, k)) values[k] = body[k];
     }
 
-    const updated = await prisma.tenantUser.update({
-      where: { id: ctx.targetUser.id },
-      data,
+    const results = [];
+    if (Object.keys(values).length > 0) {
+      const r = await submitSectionOrModificationWorkflow({
+        req,
+        targetUser: ctx.targetUser,
+        section: 'current_employment',
+        action: 'UPDATE',
+        values,
+        remarks: body.remarks || '',
+      });
+      results.push(r);
+    }
+    if (Object.prototype.hasOwnProperty.call(body, 'phone')) {
+      const rPhone = await submitSectionOrModificationWorkflow({
+        req,
+        targetUser: ctx.targetUser,
+        section: 'contact_details',
+        action: 'UPDATE',
+        values: { phone: body.phone },
+        remarks: body.remarks || '',
+      });
+      results.push(rPhone);
+    }
+
+    if (results.length === 0) {
+      return res.status(400).json({ error: 'No changes detected for employment identity.' });
+    }
+
+    const hasPending = results.some((r) => !r.autoApplied);
+    res.json({
+      message: hasPending
+        ? 'Current employment modification submitted for higher-authority approval. Existing approved details stay active until approved.'
+        : 'Employment identity updated and audited.',
+      pendingApproval: hasPending,
+      requests: results.map((r) => r.request),
     });
-
-    res.json({ message: 'Employment identity updated.', user: updated });
   } catch (err) {
+    if (err?.statusCode) {
+      return res.status(err.statusCode).json({ error: err.message, code: err.code });
+    }
     next(err);
   }
 }
 
 /**
  * POST /api/profile/:id/hr-approve-page
- * HR clicks "Approve Page" -> marks profile/page approved by HR (<Name>) and locks self-edits permanently.
+ * Authorized reviewer approves submitted sections & pending change requests for a profile page.
  */
 export async function hrApproveProfilePage(req, res, next) {
   try {
@@ -924,12 +952,41 @@ export async function hrApproveProfilePage(req, res, next) {
     }
 
     const page = String(req.body?.page || 'all').trim();
+    const pagesToStamp =
+      page === 'all'
+        ? ['personal_info', 'education_certification', 'employment', 'company_progress']
+        : [page];
+    const targetSections = Object.entries(SECTION_META)
+      .filter(([, meta]) => pagesToStamp.includes(meta.pageKey))
+      .map(([k]) => k);
+
+    // 1. Approve any pending ProfileChangeRequests in these sections atomically
+    const pendingReqs = await prisma.profileChangeRequest.findMany({
+      where: {
+        tenantId: req.tenantId,
+        employeeId: ctx.targetUser.id,
+        section: { in: targetSections },
+        status: 'PENDING',
+      },
+      orderBy: { submittedAt: 'asc' },
+    });
+
+    for (const pr of pendingReqs) {
+      await approveProfileRequestWorkflow({ req, requestId: pr.id, remarks: req.body?.remarks || '' });
+    }
+
+    // 2. Reload targetUser fresh & stamp any sections that already have unapproved official data
+    const freshTarget = await prisma.tenantUser.findUnique({
+      where: { id: ctx.targetUser.id },
+      include: { bankDetails: true, nominees: true, educations: true, certifications: true, workHistory: true },
+    });
+
     const approverName = req.user.name || req.user.email || 'HR';
-    const approverRole = req.user.role || 'HR';
+    const approverRole = String(req.user.role || 'HR').toUpperCase();
     const now = new Date();
     const existingApprovals =
-      ctx.targetUser.pageApprovals && typeof ctx.targetUser.pageApprovals === 'object'
-        ? { ...ctx.targetUser.pageApprovals }
+      freshTarget.pageApprovals && typeof freshTarget.pageApprovals === 'object'
+        ? { ...freshTarget.pageApprovals }
         : {};
     const existingSections =
       existingApprovals.sections && typeof existingApprovals.sections === 'object'
@@ -944,74 +1001,112 @@ export async function hrApproveProfilePage(req, res, next) {
       approvedAt: now.toISOString(),
     };
 
-    const pagesToStamp =
-      page === 'all'
-        ? ['personal_info', 'education_certification', 'employment', 'company_progress']
-        : [page];
     for (const p of pagesToStamp) {
       existingApprovals[p] = approvalStamp;
     }
 
-    // Stamp ONLY sections that actually contain submitted data (never fabricate approval for empty "Not added" sections)
     const recordsCtx = {
-      nominees: ctx.targetUser.nominees || [],
-      educations: ctx.targetUser.educations || [],
-      certifications: ctx.targetUser.certifications || [],
-      workHistory: ctx.targetUser.workHistory || [],
+      nominees: freshTarget.nominees || [],
+      educations: freshTarget.educations || [],
+      certifications: freshTarget.certifications || [],
+      workHistory: freshTarget.workHistory || [],
     };
-    let stampedSectionCount = 0;
-    for (const [secKey, meta] of Object.entries(SECTION_META)) {
-      if (!pagesToStamp.includes(meta.pageKey)) continue;
-      if (sectionHasOfficialData(secKey, ctx.targetUser, recordsCtx)) {
+    const newlyStampedSections = [];
+    for (const secKey of targetSections) {
+      if (sectionHasOfficialData(secKey, freshTarget, recordsCtx)) {
+        if (!existingSections[secKey]?.approved) newlyStampedSections.push(secKey);
         existingSections[secKey] = approvalStamp;
-        stampedSectionCount += 1;
       }
     }
     existingApprovals.sections = existingSections;
 
     const markFullApproved =
-      stampedSectionCount > 0 &&
+      Object.keys(existingSections).length > 0 &&
       (page === 'all' ||
         ['personal_info', 'education_certification', 'employment'].every((k) => existingApprovals[k]?.approved));
 
     await prisma.$transaction(async (tx) => {
       await tx.tenantUser.update({
-        where: { id: ctx.targetUser.id },
+        where: { id: freshTarget.id },
         data: {
           pageApprovals: existingApprovals,
           profileApproved: markFullApproved,
-          profileApprovedAt: markFullApproved ? now : ctx.targetUser.profileApprovedAt,
-          profileApprovedById: markFullApproved ? ctx.actorId : ctx.targetUser.profileApprovedById,
-          profileApprovedByName: markFullApproved ? approverName : ctx.targetUser.profileApprovedByName,
-          isVerified: markFullApproved || ctx.targetUser.isVerified ? true : undefined,
-          verificationStatus: markFullApproved || ctx.targetUser.isVerified ? 'VERIFIED' : undefined,
+          profileApprovedAt: markFullApproved ? now : freshTarget.profileApprovedAt,
+          profileApprovedById: markFullApproved ? ctx.actorId : freshTarget.profileApprovedById,
+          profileApprovedByName: markFullApproved ? approverName : freshTarget.profileApprovedByName,
+          isVerified: markFullApproved || freshTarget.isVerified ? true : undefined,
+          verificationStatus: markFullApproved || freshTarget.isVerified ? 'VERIFIED' : undefined,
           verifiedAt: markFullApproved ? now : undefined,
           verifiedBy: markFullApproved ? ctx.actorId : undefined,
         },
       });
 
+      for (const secKey of newlyStampedSections) {
+        await tx.profileSectionState.upsert({
+          where: { tenantId_employeeId_sectionKey: { tenantId: req.tenantId, employeeId: freshTarget.id, sectionKey: secKey } },
+          create: {
+            tenantId: req.tenantId,
+            employeeId: freshTarget.id,
+            sectionKey: secKey,
+            status: 'APPROVED',
+            hasUsedInitialSubmission: true,
+            resubmissionAllowed: false,
+            approvedById: ctx.actorId,
+            approvedByName: approverName,
+            approvedByRole: approverRole,
+            approvedAt: now,
+            version: 1,
+          },
+          update: {
+            status: 'APPROVED',
+            hasUsedInitialSubmission: true,
+            resubmissionAllowed: false,
+            approvedById: ctx.actorId,
+            approvedByName: approverName,
+            approvedByRole: approverRole,
+            approvedAt: now,
+          },
+        });
+        await tx.profileAuditLog.create({
+          data: {
+            tenantId: req.tenantId,
+            employeeId: freshTarget.id,
+            sectionKey: secKey,
+            action: 'APPROVED',
+            actorId: ctx.actorId,
+            actorName: approverName,
+            actorRole: approverRole,
+            approverId: ctx.actorId,
+            approverName,
+            approverRole,
+            remarks: `Page approval (${page})`,
+            version: 1,
+          },
+        });
+      }
+
       if (page === 'all' || page === 'education_certification') {
         await tx.employeeEducation.updateMany({
-          where: { userId: ctx.targetUser.id, approvalStatus: 'PENDING' },
+          where: { userId: freshTarget.id, approvalStatus: 'PENDING' },
           data: { approvalStatus: 'APPROVED', approvedById: ctx.actorId, approvedByName: approverName, approvedAt: now },
         });
         await tx.employeeCertification.updateMany({
-          where: { userId: ctx.targetUser.id, approvalStatus: 'PENDING' },
+          where: { userId: freshTarget.id, approvalStatus: 'PENDING' },
           data: { approvalStatus: 'APPROVED', approvedById: ctx.actorId, approvedByName: approverName, approvedAt: now },
         });
       }
 
-      if (ctx.targetUser.id !== ctx.actorId) {
+      if (newlyStampedSections.length > 0 && pendingReqs.length === 0) {
         await tx.notification.create({
           data: {
             tenantId: req.tenantId,
-            recipientId: ctx.targetUser.id,
+            recipientId: freshTarget.id,
             senderId: ctx.actorId,
             type: 'PROFILE_APPROVED',
-            title: 'Profile Approved by HR',
-            body: `Your profile page was reviewed and approved by HR (${approverName}).`,
+            title: 'Profile Approved',
+            body: `Your profile sections were reviewed and approved by ${approverName} (${approverRole}).`,
             entityType: 'PROFILE',
-            entityId: ctx.targetUser.id,
+            entityId: freshTarget.id,
           },
         });
       }
@@ -1019,8 +1114,8 @@ export async function hrApproveProfilePage(req, res, next) {
 
     try {
       emitToTenant(req.tenantId, 'employee_status_updated', {
-        id: ctx.targetUser.id,
-        profileApproved: true,
+        id: freshTarget.id,
+        profileApproved: markFullApproved,
         profileApprovedByName: approverName,
       });
     } catch {
@@ -1028,45 +1123,38 @@ export async function hrApproveProfilePage(req, res, next) {
     }
 
     res.json({
-      message: `Approved by HR (${approverName}). Profile is now locked against changes.`,
+      message: `Approved by ${approverName} (${approverRole}).`,
       approval: {
-        profileApproved: true,
+        profileApproved: markFullApproved,
         approvedByName: approverName,
         approvedAt: now,
         pageApprovals: existingApprovals,
       },
     });
   } catch (err) {
+    if (err?.statusCode) return res.status(err.statusCode).json({ error: err.message, code: err.code });
     next(err);
   }
 }
 
-// ── Nominee CRUD ─────────────────────────────────────────────────────────────
+// ── Nominee CRUD (Staged & Section-Locked) ───────────────────────────────────
 
 export async function addNominee(req, res, next) {
   try {
     const ctx = await resolveProfileContext(req, req.params.id);
     if (ctx.errorStatus) return res.status(ctx.errorStatus).json({ error: ctx.error });
-    if (!ctx.isSelf && !ctx.isHrOrAdmin) return res.status(403).json({ error: 'Forbidden' });
-    assertEditableSelfSection(ctx.targetUser, 'personal_info', ctx.approverName);
-
-    const { name, relationship, dob, contactNumber, address } = req.body || {};
-    if (!name?.trim() || !relationship?.trim()) {
-      return res.status(400).json({ error: 'Nominee name and relationship are required.' });
-    }
-
-    const created = await prisma.employeeNominee.create({
-      data: {
-        tenantId: req.tenantId,
-        userId: ctx.targetUser.id,
-        name: name.trim(),
-        relationship: relationship.trim(),
-        dob: dob ? new Date(dob) : null,
-        contactNumber: contactNumber?.trim() || null,
-        address: address?.trim() || null,
-      },
+    const result = await submitSectionOrModificationWorkflow({
+      req,
+      targetUser: ctx.targetUser,
+      section: 'nominee_details',
+      action: 'CREATE',
+      values: req.body || {},
     });
-    res.status(201).json({ nominee: created });
+    res.status(201).json({
+      message: 'Nominee details submitted for approval.',
+      request: result.request,
+      nominee: result.request?.newValues || null,
+    });
   } catch (err) {
     if (err?.statusCode) return res.status(err.statusCode).json({ error: err.message, code: err.code });
     next(err);
@@ -1077,69 +1165,42 @@ export async function deleteNominee(req, res, next) {
   try {
     const ctx = await resolveProfileContext(req, req.params.id);
     if (ctx.errorStatus) return res.status(ctx.errorStatus).json({ error: ctx.error });
-    if (!ctx.isSelf && !ctx.isHrOrAdmin) return res.status(403).json({ error: 'Forbidden' });
-    assertEditableSelfSection(ctx.targetUser, 'personal_info', ctx.approverName);
-
-    const deleted = await prisma.employeeNominee.deleteMany({
-      where: { id: req.params.nomineeId, userId: ctx.targetUser.id, tenantId: req.tenantId },
+    const result = await submitSectionOrModificationWorkflow({
+      req,
+      targetUser: ctx.targetUser,
+      section: 'nominee_details',
+      action: 'DELETE',
+      entityId: req.params.nomineeId,
+      values: {},
     });
-    if (deleted.count === 0) return res.status(404).json({ error: 'Nominee not found' });
-    res.json({ deleted: true });
+    res.json({
+      message: 'Nominee deletion submitted for approval.',
+      request: result.request,
+    });
   } catch (err) {
     if (err?.statusCode) return res.status(err.statusCode).json({ error: err.message, code: err.code });
     next(err);
   }
 }
 
-// ── Education & Certification CRUD + Approval ────────────────────────────────
-// Rule: Added/edited ONLY by the employee self. Approved/rejected by HR. Once approved, NO changes allowed.
+// ── Education & Certification CRUD + Approval (Section-Locked & Versioned) ──
 
 export async function addEducation(req, res, next) {
   try {
     const ctx = await resolveProfileContext(req, req.params.id);
     if (ctx.errorStatus) return res.status(ctx.errorStatus).json({ error: ctx.error });
-    if (!ctx.isSelf) {
-      return res.status(403).json({
-        error: 'Education records can only be added by the employee.',
-        code: 'EMPLOYEE_ONLY_FIELD',
-      });
-    }
-
-    const {
-      qualification,
-      institutionName,
-      specialization,
-      boardUniversity,
-      passingYear,
-      resultType,
-      percentageCgpa,
-      documentUrl,
-      documentName,
-    } = req.body || {};
-
-    if (!qualification?.trim() || !institutionName?.trim()) {
-      return res.status(400).json({ error: 'Qualification and institution are required.' });
-    }
-
-    const created = await prisma.employeeEducation.create({
-      data: {
-        userId: ctx.targetUser.id,
-        qualification: qualification.trim(),
-        institutionName: institutionName.trim(),
-        specialization: specialization?.trim() || null,
-        boardUniversity: boardUniversity?.trim() || specialization?.trim() || '',
-        passingYear: String(passingYear || '').trim(),
-        resultType: ['Percentage', 'CGPA', 'Grade'].includes(resultType) ? resultType : 'CGPA',
-        percentageCgpa: percentageCgpa ? String(percentageCgpa).trim() : null,
-        documentUrl: documentUrl?.trim() || null,
-        documentName: documentName?.trim() || null,
-        approvalStatus: 'PENDING',
-        approvedById: null,
-        approvedByName: null,
-        approvedAt: null,
-      },
+    const result = await submitSectionOrModificationWorkflow({
+      req,
+      targetUser: ctx.targetUser,
+      section: 'education',
+      action: 'CREATE',
+      values: req.body || {},
     });
-    res.status(201).json({ education: created });
+    res.status(201).json({
+      message: 'Education submitted for approval.',
+      request: result.request,
+      education: result.request?.newValues || null,
+    });
   } catch (err) {
     if (err?.statusCode) return res.status(err.statusCode).json({ error: err.message, code: err.code });
     next(err);
@@ -1150,63 +1211,21 @@ export async function updateEducation(req, res, next) {
   try {
     const ctx = await resolveProfileContext(req, req.params.id);
     if (ctx.errorStatus) return res.status(ctx.errorStatus).json({ error: ctx.error });
-    if (!ctx.isSelf) {
-      return res.status(403).json({
-        error: 'Education records can only be edited by the employee.',
-        code: 'EMPLOYEE_ONLY_FIELD',
-      });
-    }
-
-    const existing = await prisma.employeeEducation.findFirst({
-      where: { id: req.params.eduId, userId: ctx.targetUser.id },
+    const result = await submitSectionOrModificationWorkflow({
+      req,
+      targetUser: ctx.targetUser,
+      section: 'education',
+      action: 'UPDATE',
+      entityId: req.params.eduId,
+      values: req.body || {},
     });
-    if (!existing) return res.status(404).json({ error: 'Education record not found' });
-    if (existing.approvalStatus === 'APPROVED') {
-      return res.status(403).json({
-        error: `This education record was approved by HR (${existing.approvedByName || 'HR'}). Once approved, no changes are allowed.`,
-        code: 'RECORD_APPROVED_LOCKED',
-      });
-    }
-
-    const {
-      qualification,
-      institutionName,
-      specialization,
-      boardUniversity,
-      passingYear,
-      resultType,
-      percentageCgpa,
-      documentUrl,
-      documentName,
-    } = req.body || {};
-
-    if (qualification !== undefined && !String(qualification).trim()) {
-      return res.status(400).json({ error: 'Qualification cannot be empty.' });
-    }
-    if (institutionName !== undefined && !String(institutionName).trim()) {
-      return res.status(400).json({ error: 'Institution cannot be empty.' });
-    }
-
-    const updated = await prisma.employeeEducation.update({
-      where: { id: existing.id },
-      data: {
-        qualification: qualification !== undefined ? String(qualification).trim() : undefined,
-        institutionName: institutionName !== undefined ? String(institutionName).trim() : undefined,
-        specialization: specialization !== undefined ? (specialization ? String(specialization).trim() : null) : undefined,
-        boardUniversity: specialization !== undefined ? (String(specialization || '').trim() || existing.boardUniversity) : undefined,
-        passingYear: passingYear !== undefined ? String(passingYear).trim() : undefined,
-        resultType: resultType && ['Percentage', 'CGPA', 'Grade'].includes(resultType) ? resultType : undefined,
-        percentageCgpa: percentageCgpa !== undefined ? (percentageCgpa ? String(percentageCgpa).trim() : null) : undefined,
-        documentUrl: documentUrl !== undefined ? (documentUrl || null) : undefined,
-        documentName: documentName !== undefined ? (documentName || null) : undefined,
-        approvalStatus: 'PENDING',
-        approvedById: null,
-        approvedByName: null,
-        approvedAt: null,
-      },
+    res.json({
+      message: 'Education modification submitted for approval.',
+      request: result.request,
+      education: result.request?.newValues || null,
     });
-    res.json({ education: updated });
   } catch (err) {
+    if (err?.statusCode) return res.status(err.statusCode).json({ error: err.message, code: err.code });
     next(err);
   }
 }
@@ -1215,27 +1234,20 @@ export async function deleteEducation(req, res, next) {
   try {
     const ctx = await resolveProfileContext(req, req.params.id);
     if (ctx.errorStatus) return res.status(ctx.errorStatus).json({ error: ctx.error });
-    if (!ctx.isSelf) {
-      return res.status(403).json({
-        error: 'Education records can only be removed by the employee before HR approval.',
-        code: 'EMPLOYEE_ONLY_FIELD',
-      });
-    }
-
-    const existing = await prisma.employeeEducation.findFirst({
-      where: { id: req.params.eduId, userId: ctx.targetUser.id },
+    const result = await submitSectionOrModificationWorkflow({
+      req,
+      targetUser: ctx.targetUser,
+      section: 'education',
+      action: 'DELETE',
+      entityId: req.params.eduId,
+      values: {},
     });
-    if (!existing) return res.status(404).json({ error: 'Education record not found' });
-    if (existing.approvalStatus === 'APPROVED') {
-      return res.status(403).json({
-        error: `This education record was approved by HR (${existing.approvedByName || 'HR'}). Once approved, no changes are allowed.`,
-        code: 'RECORD_APPROVED_LOCKED',
-      });
-    }
-
-    await prisma.employeeEducation.delete({ where: { id: existing.id } });
-    res.json({ deleted: true });
+    res.json({
+      message: 'Education removal submitted for approval.',
+      request: result.request,
+    });
   } catch (err) {
+    if (err?.statusCode) return res.status(err.statusCode).json({ error: err.message, code: err.code });
     next(err);
   }
 }
@@ -1255,22 +1267,96 @@ export async function approveEducation(req, res, next) {
     if (!existing) return res.status(404).json({ error: 'Education record not found' });
     if (existing.approvalStatus === 'APPROVED') {
       return res.status(409).json({
-        error: `Education record already approved by HR (${existing.approvedByName || 'HR'}). Once approved, no changes are allowed.`,
+        error: `Education record already approved by ${existing.approvedByName || 'HR'}.`,
         code: 'RECORD_APPROVED_LOCKED',
       });
     }
 
     const status = req.body?.status === 'REJECTED' ? 'REJECTED' : 'APPROVED';
+    const rejectionReason = String(req.body?.rejectionReason || req.body?.reason || '').trim();
+    if (status === 'REJECTED' && !rejectionReason) {
+      return res.status(400).json({ error: 'Rejection reason is required when rejecting an education record.' });
+    }
+
     const approverName = req.user.name || req.user.email || 'HR';
-    const updated = await prisma.employeeEducation.update({
-      where: { id: existing.id },
-      data: {
-        approvalStatus: status,
-        approvedById: ctx.actorId,
-        approvedByName: approverName,
-        approvedAt: new Date(),
-      },
+    const approverRole = String(req.user.role || 'HR').toUpperCase();
+    const now = new Date();
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const upd = await tx.employeeEducation.update({
+        where: { id: existing.id },
+        data: {
+          approvalStatus: status,
+          approvedById: ctx.actorId,
+          approvedByName: approverName,
+          approvedAt: now,
+        },
+      });
+
+      await tx.profileSectionState.upsert({
+        where: { tenantId_employeeId_sectionKey: { tenantId: req.tenantId, employeeId: ctx.targetUser.id, sectionKey: 'education' } },
+        create: {
+          tenantId: req.tenantId,
+          employeeId: ctx.targetUser.id,
+          sectionKey: 'education',
+          status: status === 'APPROVED' ? 'APPROVED' : 'REJECTED',
+          hasUsedInitialSubmission: true,
+          resubmissionAllowed: status === 'REJECTED',
+          approvedById: status === 'APPROVED' ? ctx.actorId : null,
+          approvedByName: status === 'APPROVED' ? approverName : null,
+          approvedByRole: status === 'APPROVED' ? approverRole : null,
+          approvedAt: status === 'APPROVED' ? now : null,
+          rejectedById: status === 'REJECTED' ? ctx.actorId : null,
+          rejectedByName: status === 'REJECTED' ? approverName : null,
+          rejectedByRole: status === 'REJECTED' ? approverRole : null,
+          rejectedAt: status === 'REJECTED' ? now : null,
+          rejectionReason: status === 'REJECTED' ? rejectionReason : null,
+          version: 1,
+        },
+        update: {
+          status: status === 'APPROVED' ? 'APPROVED' : 'REJECTED',
+          resubmissionAllowed: status === 'REJECTED',
+          ...(status === 'APPROVED'
+            ? { approvedById: ctx.actorId, approvedByName: approverName, approvedByRole: approverRole, approvedAt: now }
+            : { rejectedById: ctx.actorId, rejectedByName: approverName, rejectedByRole: approverRole, rejectedAt: now, rejectionReason }),
+        },
+      });
+
+      await tx.profileAuditLog.create({
+        data: {
+          tenantId: req.tenantId,
+          employeeId: ctx.targetUser.id,
+          sectionKey: 'education',
+          action: status,
+          actorId: ctx.actorId,
+          actorName: approverName,
+          actorRole: approverRole,
+          approverId: ctx.actorId,
+          approverName,
+          approverRole,
+          newData: { qualification: existing.qualification, institutionName: existing.institutionName },
+          rejectionReason: status === 'REJECTED' ? rejectionReason : null,
+        },
+      });
+
+      await tx.notification.create({
+        data: {
+          tenantId: req.tenantId,
+          recipientId: ctx.targetUser.id,
+          senderId: ctx.actorId,
+          type: status === 'APPROVED' ? 'PROFILE_CHANGE_APPROVED' : 'PROFILE_CHANGE_REJECTED',
+          title: `Education ${status === 'APPROVED' ? 'Approved' : 'Rejected'}`,
+          body: status === 'APPROVED'
+            ? `${approverName} (${approverRole}) approved your education record (${existing.qualification}).`
+            : `${approverName} (${approverRole}) rejected your education record: "${rejectionReason}".`,
+          entityType: 'PROFILE',
+          entityId: existing.id,
+        },
+      });
+
+      return upd;
     });
+
     res.json({ education: updated, approvalStatus: status, approvedByName: approverName });
   } catch (err) {
     next(err);
@@ -1281,51 +1367,18 @@ export async function addCertification(req, res, next) {
   try {
     const ctx = await resolveProfileContext(req, req.params.id);
     if (ctx.errorStatus) return res.status(ctx.errorStatus).json({ error: ctx.error });
-    if (!ctx.isSelf) {
-      return res.status(403).json({
-        error: 'Certification records can only be added by the employee.',
-        code: 'EMPLOYEE_ONLY_FIELD',
-      });
-    }
-
-    const {
-      name,
-      issuingOrganization,
-      issueDate,
-      expiryDate,
-      noExpiry,
-      credentialId,
-      documentUrl,
-      documentName,
-    } = req.body || {};
-
-    if (!name?.trim() || !issuingOrganization?.trim()) {
-      return res.status(400).json({ error: 'Certification name and issuing organization are required.' });
-    }
-
-    const hasNoExpiry = Boolean(noExpiry) || !expiryDate;
-    const computedStatus = computeCertificationStatus({ noExpiry: hasNoExpiry, expiryDate });
-
-    const created = await prisma.employeeCertification.create({
-      data: {
-        tenantId: req.tenantId,
-        userId: ctx.targetUser.id,
-        name: name.trim(),
-        issuingOrganization: issuingOrganization.trim(),
-        issueDate: issueDate ? new Date(issueDate) : null,
-        expiryDate: hasNoExpiry ? null : new Date(expiryDate),
-        noExpiry: hasNoExpiry,
-        credentialId: credentialId?.trim() || null,
-        documentUrl: documentUrl?.trim() || null,
-        documentName: documentName?.trim() || null,
-        status: computedStatus,
-        approvalStatus: 'PENDING',
-        approvedById: null,
-        approvedByName: null,
-        approvedAt: null,
-      },
+    const result = await submitSectionOrModificationWorkflow({
+      req,
+      targetUser: ctx.targetUser,
+      section: 'certification',
+      action: 'CREATE',
+      values: req.body || {},
     });
-    res.status(201).json({ certification: created });
+    res.status(201).json({
+      message: 'Certification submitted for approval.',
+      request: result.request,
+      certification: result.request?.newValues || null,
+    });
   } catch (err) {
     if (err?.statusCode) return res.status(err.statusCode).json({ error: err.message, code: err.code });
     next(err);
@@ -1336,63 +1389,21 @@ export async function updateCertification(req, res, next) {
   try {
     const ctx = await resolveProfileContext(req, req.params.id);
     if (ctx.errorStatus) return res.status(ctx.errorStatus).json({ error: ctx.error });
-    if (!ctx.isSelf) {
-      return res.status(403).json({
-        error: 'Certification records can only be edited by the employee.',
-        code: 'EMPLOYEE_ONLY_FIELD',
-      });
-    }
-
-    const existing = await prisma.employeeCertification.findFirst({
-      where: { id: req.params.certId, userId: ctx.targetUser.id, tenantId: req.tenantId },
+    const result = await submitSectionOrModificationWorkflow({
+      req,
+      targetUser: ctx.targetUser,
+      section: 'certification',
+      action: 'UPDATE',
+      entityId: req.params.certId,
+      values: req.body || {},
     });
-    if (!existing) return res.status(404).json({ error: 'Certification not found' });
-    if (existing.approvalStatus === 'APPROVED') {
-      return res.status(403).json({
-        error: `This certification was approved by HR (${existing.approvedByName || 'HR'}). Once approved, no changes are allowed.`,
-        code: 'RECORD_APPROVED_LOCKED',
-      });
-    }
-
-    const {
-      name,
-      issuingOrganization,
-      issueDate,
-      expiryDate,
-      noExpiry,
-      credentialId,
-      documentUrl,
-      documentName,
-    } = req.body || {};
-
-    const nextNoExpiry = noExpiry !== undefined ? Boolean(noExpiry) : existing.noExpiry;
-    const nextExpiryDate = nextNoExpiry
-      ? null
-      : expiryDate !== undefined
-        ? (expiryDate ? new Date(expiryDate) : null)
-        : existing.expiryDate;
-    const computedStatus = computeCertificationStatus({ noExpiry: nextNoExpiry, expiryDate: nextExpiryDate });
-
-    const updated = await prisma.employeeCertification.update({
-      where: { id: existing.id },
-      data: {
-        name: name !== undefined ? String(name).trim() : undefined,
-        issuingOrganization: issuingOrganization !== undefined ? String(issuingOrganization).trim() : undefined,
-        issueDate: issueDate !== undefined ? (issueDate ? new Date(issueDate) : null) : undefined,
-        expiryDate: nextExpiryDate,
-        noExpiry: nextNoExpiry,
-        credentialId: credentialId !== undefined ? (credentialId ? String(credentialId).trim() : null) : undefined,
-        documentUrl: documentUrl !== undefined ? (documentUrl || null) : undefined,
-        documentName: documentName !== undefined ? (documentName || null) : undefined,
-        status: computedStatus,
-        approvalStatus: 'PENDING',
-        approvedById: null,
-        approvedByName: null,
-        approvedAt: null,
-      },
+    res.json({
+      message: 'Certification modification submitted for approval.',
+      request: result.request,
+      certification: result.request?.newValues || null,
     });
-    res.json({ certification: updated });
   } catch (err) {
+    if (err?.statusCode) return res.status(err.statusCode).json({ error: err.message, code: err.code });
     next(err);
   }
 }
@@ -1401,27 +1412,20 @@ export async function deleteCertification(req, res, next) {
   try {
     const ctx = await resolveProfileContext(req, req.params.id);
     if (ctx.errorStatus) return res.status(ctx.errorStatus).json({ error: ctx.error });
-    if (!ctx.isSelf) {
-      return res.status(403).json({
-        error: 'Certification records can only be removed by the employee before HR approval.',
-        code: 'EMPLOYEE_ONLY_FIELD',
-      });
-    }
-
-    const existing = await prisma.employeeCertification.findFirst({
-      where: { id: req.params.certId, userId: ctx.targetUser.id, tenantId: req.tenantId },
+    const result = await submitSectionOrModificationWorkflow({
+      req,
+      targetUser: ctx.targetUser,
+      section: 'certification',
+      action: 'DELETE',
+      entityId: req.params.certId,
+      values: {},
     });
-    if (!existing) return res.status(404).json({ error: 'Certification not found' });
-    if (existing.approvalStatus === 'APPROVED') {
-      return res.status(403).json({
-        error: `This certification was approved by HR (${existing.approvedByName || 'HR'}). Once approved, no changes are allowed.`,
-        code: 'RECORD_APPROVED_LOCKED',
-      });
-    }
-
-    await prisma.employeeCertification.delete({ where: { id: existing.id } });
-    res.json({ deleted: true });
+    res.json({
+      message: 'Certification removal submitted for approval.',
+      request: result.request,
+    });
   } catch (err) {
+    if (err?.statusCode) return res.status(err.statusCode).json({ error: err.message, code: err.code });
     next(err);
   }
 }
@@ -1441,102 +1445,120 @@ export async function approveCertification(req, res, next) {
     if (!existing) return res.status(404).json({ error: 'Certification not found' });
     if (existing.approvalStatus === 'APPROVED') {
       return res.status(409).json({
-        error: `Certification already approved by HR (${existing.approvedByName || 'HR'}). Once approved, no changes are allowed.`,
+        error: `Certification already approved by ${existing.approvedByName || 'HR'}.`,
         code: 'RECORD_APPROVED_LOCKED',
       });
     }
 
     const approvalStatus = req.body?.status === 'REJECTED' ? 'REJECTED' : 'APPROVED';
+    const rejectionReason = String(req.body?.rejectionReason || req.body?.reason || '').trim();
+    if (approvalStatus === 'REJECTED' && !rejectionReason) {
+      return res.status(400).json({ error: 'Rejection reason is required when rejecting a certification.' });
+    }
+
     const approverName = req.user.name || req.user.email || 'HR';
-    const updated = await prisma.employeeCertification.update({
-      where: { id: existing.id },
-      data: {
-        approvalStatus,
-        approvedById: ctx.actorId,
-        approvedByName: approverName,
-        approvedAt: new Date(),
-      },
+    const approverRole = String(req.user.role || 'HR').toUpperCase();
+    const now = new Date();
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const upd = await tx.employeeCertification.update({
+        where: { id: existing.id },
+        data: {
+          approvalStatus,
+          approvedById: ctx.actorId,
+          approvedByName: approverName,
+          approvedAt: now,
+        },
+      });
+
+      await tx.profileSectionState.upsert({
+        where: { tenantId_employeeId_sectionKey: { tenantId: req.tenantId, employeeId: ctx.targetUser.id, sectionKey: 'certification' } },
+        create: {
+          tenantId: req.tenantId,
+          employeeId: ctx.targetUser.id,
+          sectionKey: 'certification',
+          status: approvalStatus === 'APPROVED' ? 'APPROVED' : 'REJECTED',
+          hasUsedInitialSubmission: true,
+          resubmissionAllowed: approvalStatus === 'REJECTED',
+          approvedById: approvalStatus === 'APPROVED' ? ctx.actorId : null,
+          approvedByName: approvalStatus === 'APPROVED' ? approverName : null,
+          approvedByRole: approvalStatus === 'APPROVED' ? approverRole : null,
+          approvedAt: approvalStatus === 'APPROVED' ? now : null,
+          rejectedById: approvalStatus === 'REJECTED' ? ctx.actorId : null,
+          rejectedByName: approvalStatus === 'REJECTED' ? approverName : null,
+          rejectedByRole: approvalStatus === 'REJECTED' ? approverRole : null,
+          rejectedAt: approvalStatus === 'REJECTED' ? now : null,
+          rejectionReason: approvalStatus === 'REJECTED' ? rejectionReason : null,
+          version: 1,
+        },
+        update: {
+          status: approvalStatus === 'APPROVED' ? 'APPROVED' : 'REJECTED',
+          resubmissionAllowed: approvalStatus === 'REJECTED',
+          ...(approvalStatus === 'APPROVED'
+            ? { approvedById: ctx.actorId, approvedByName: approverName, approvedByRole: approverRole, approvedAt: now }
+            : { rejectedById: ctx.actorId, rejectedByName: approverName, rejectedByRole: approverRole, rejectedAt: now, rejectionReason }),
+        },
+      });
+
+      await tx.profileAuditLog.create({
+        data: {
+          tenantId: req.tenantId,
+          employeeId: ctx.targetUser.id,
+          sectionKey: 'certification',
+          action: approvalStatus,
+          actorId: ctx.actorId,
+          actorName: approverName,
+          actorRole: approverRole,
+          approverId: ctx.actorId,
+          approverName,
+          approverRole,
+          newData: { name: existing.name, issuingOrganization: existing.issuingOrganization },
+          rejectionReason: approvalStatus === 'REJECTED' ? rejectionReason : null,
+        },
+      });
+
+      await tx.notification.create({
+        data: {
+          tenantId: req.tenantId,
+          recipientId: ctx.targetUser.id,
+          senderId: ctx.actorId,
+          type: approvalStatus === 'APPROVED' ? 'PROFILE_CHANGE_APPROVED' : 'PROFILE_CHANGE_REJECTED',
+          title: `Certification ${approvalStatus === 'APPROVED' ? 'Approved' : 'Rejected'}`,
+          body: approvalStatus === 'APPROVED'
+            ? `${approverName} (${approverRole}) approved your certification (${existing.name}).`
+            : `${approverName} (${approverRole}) rejected your certification: "${rejectionReason}".`,
+          entityType: 'PROFILE',
+          entityId: existing.id,
+        },
+      });
+
+      return upd;
     });
+
     res.json({ certification: updated, approvalStatus, approvedByName: approverName });
   } catch (err) {
     next(err);
   }
 }
 
-// ── Work History (Employment Experience) ─────────────────────────────────────
+// ── Work History (Employment Experience — Staged & Section-Locked) ───────────
 
 export async function addWorkHistory(req, res, next) {
   try {
     const ctx = await resolveProfileContext(req, req.params.id);
     if (ctx.errorStatus) return res.status(ctx.errorStatus).json({ error: ctx.error });
-    if (!ctx.isSelf) {
-      return res.status(403).json({
-        error: 'Previous employment records can only be added by the employee.',
-        code: 'EMPLOYEE_ONLY_FIELD',
-      });
-    }
-    assertEditableSelfSection(ctx.targetUser, 'employment', ctx.approverName);
-
-    const {
-      companyName,
-      companyWebsite,
-      companyAddress,
-      designation,
-      department,
-      reportingManager,
-      empType,
-      startDate,
-      endDate,
-      reasonForExit,
-      description,
-      remarks,
-      exHrName,
-      exHrDesignation,
-      exHrEmail,
-      exHrPhone,
-      experienceLetterUrl,
-      experienceLetterName,
-      employmentReportUrl,
-      employmentReportName,
-    } = req.body || {};
-
-    if (!companyName?.trim() || !designation?.trim() || !startDate) {
-      return res.status(400).json({ error: 'Company name, designation, and start date are required.' });
-    }
-    if (endDate && new Date(endDate) < new Date(startDate)) {
-      return res.status(400).json({ error: 'End date cannot be earlier than start date.' });
-    }
-    if (exHrEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(exHrEmail).trim())) {
-      return res.status(400).json({ error: 'Please enter a valid Previous HR email address.' });
-    }
-
-    const created = await prisma.workHistory.create({
-      data: {
-        userId: ctx.targetUser.id,
-        companyName: companyName.trim(),
-        companyWebsite: companyWebsite?.trim() || null,
-        companyAddress: companyAddress?.trim() || null,
-        designation: designation.trim(),
-        department: department?.trim() || null,
-        reportingManager: reportingManager?.trim() || null,
-        empType: empType?.trim() || 'PERMANENT',
-        startDate: new Date(startDate),
-        endDate: endDate ? new Date(endDate) : null,
-        reasonForExit: reasonForExit?.trim() || null,
-        description: description?.trim() || null,
-        remarks: remarks?.trim() || null,
-        exHrName: exHrName?.trim() || null,
-        exHrDesignation: exHrDesignation?.trim() || null,
-        exHrEmail: exHrEmail ? String(exHrEmail).trim().toLowerCase() : null,
-        exHrPhone: exHrPhone?.trim() || null,
-        experienceLetterUrl: experienceLetterUrl?.trim() || null,
-        experienceLetterName: experienceLetterName?.trim() || null,
-        employmentReportUrl: employmentReportUrl?.trim() || null,
-        employmentReportName: employmentReportName?.trim() || null,
-        verifiedStatus: 'PENDING',
-      },
+    const result = await submitSectionOrModificationWorkflow({
+      req,
+      targetUser: ctx.targetUser,
+      section: 'employment',
+      action: 'CREATE',
+      values: req.body || {},
     });
-    res.status(201).json({ workHistory: created });
+    res.status(201).json({
+      message: 'Previous employment submitted for approval.',
+      request: result.request,
+      workHistory: result.request?.newValues || null,
+    });
   } catch (err) {
     if (err?.statusCode) return res.status(err.statusCode).json({ error: err.message, code: err.code });
     next(err);
@@ -1641,36 +1663,43 @@ export async function verifyOrUpdateWorkHistory(req, res, next) {
   try {
     const ctx = await resolveProfileContext(req, req.params.id);
     if (ctx.errorStatus) return res.status(ctx.errorStatus).json({ error: ctx.error });
+    if (!ctx.isSelf && !ctx.isHrOrAdmin) {
+      return res.status(403).json({ error: 'Only the employee or authorized HR can update work history.' });
+    }
 
     const existing = await prisma.workHistory.findFirst({
       where: { id: req.params.whId, userId: ctx.targetUser.id },
     });
     if (!existing) return res.status(404).json({ error: 'Employment history record not found' });
 
-    if (existing.verifiedStatus === 'VERIFIED' || isPageApproved(ctx.targetUser, 'employment')) {
-      return res.status(403).json({
-        error: 'Verified or HR-approved employment records cannot be modified.',
-        code: 'RECORD_APPROVED_LOCKED',
+    if (ctx.isSelf && !ctx.isHrOrAdmin) {
+      const secState = await prisma.profileSectionState.findUnique({
+        where: { tenantId_employeeId_sectionKey: { tenantId: req.tenantId, employeeId: ctx.targetUser.id, sectionKey: 'employment' } },
       });
+      if (existing.verifiedStatus === 'VERIFIED' || secState?.status === 'APPROVED' || secState?.status === 'PENDING_APPROVAL') {
+        return res.status(403).json({
+          error: 'Previous employment section is submitted or approved and cannot be modified by employee.',
+          code: 'SECTION_LOCKED_AFTER_SUBMISSION',
+        });
+      }
     }
 
     const body = req.body || {};
-    const updateData = {};
 
-    // Document uploads (allowed by self until approved/verified, or by HR)
-    if (Object.prototype.hasOwnProperty.call(body, 'experienceLetterUrl')) {
-      updateData.experienceLetterUrl = body.experienceLetterUrl || null;
-      if (body.experienceLetterName !== undefined) updateData.experienceLetterName = body.experienceLetterName || null;
-    }
-    if (Object.prototype.hasOwnProperty.call(body, 'employmentReportUrl')) {
-      updateData.employmentReportUrl = body.employmentReportUrl || null;
-      if (body.employmentReportName !== undefined) updateData.employmentReportName = body.employmentReportName || null;
-    }
-
-    // Verification & feedback strictly HR / Admin only
+    // Verification & feedback strictly reviewer authorized under Role Hierarchy
     if (body.verifiedStatus || Object.prototype.hasOwnProperty.call(body, 'hrFeedback')) {
-      if (!ctx.isHrOrAdmin) {
-        return res.status(403).json({ error: 'Only HR/Admin can update Ex-HR verification status or HR feedback.' });
+      const reviewCheck = await canActorReviewTargetUser(req, ctx.targetUser);
+      if (!reviewCheck.allowed) {
+        return res.status(reviewCheck.statusCode || 403).json({ error: reviewCheck.error, code: reviewCheck.code });
+      }
+      const updateData = {};
+      if (Object.prototype.hasOwnProperty.call(body, 'experienceLetterUrl')) {
+        updateData.experienceLetterUrl = body.experienceLetterUrl || null;
+        if (body.experienceLetterName !== undefined) updateData.experienceLetterName = body.experienceLetterName || null;
+      }
+      if (Object.prototype.hasOwnProperty.call(body, 'employmentReportUrl')) {
+        updateData.employmentReportUrl = body.employmentReportUrl || null;
+        if (body.employmentReportName !== undefined) updateData.employmentReportName = body.employmentReportName || null;
       }
       if (body.verifiedStatus && ['PENDING', 'VERIFIED', 'REJECTED'].includes(body.verifiedStatus)) {
         updateData.verifiedStatus = body.verifiedStatus;
@@ -1680,14 +1709,42 @@ export async function verifyOrUpdateWorkHistory(req, res, next) {
       if (Object.prototype.hasOwnProperty.call(body, 'hrFeedback')) {
         updateData.hrFeedback = body.hrFeedback ? String(body.hrFeedback).trim() : null;
       }
+      const updated = await prisma.$transaction(async (tx) => {
+        const upd = await tx.workHistory.update({ where: { id: existing.id }, data: updateData });
+        await tx.profileAuditLog.create({
+          data: {
+            tenantId: req.tenantId,
+            employeeId: ctx.targetUser.id,
+            sectionKey: 'employment',
+            action: body.verifiedStatus === 'VERIFIED' ? 'APPROVED' : body.verifiedStatus === 'REJECTED' ? 'REJECTED' : 'HR_MODIFIED',
+            actorId: ctx.actorId,
+            actorName: req.user.name || req.user.email || 'HR',
+            actorRole: ctx.actorRole,
+            newData: updateData,
+          },
+        });
+        return upd;
+      });
+      const { otpHash: _h, verificationToken: _t, ...safeUpdated } = updated;
+      return res.json({ workHistory: safeUpdated });
     }
 
-    const updated = await prisma.workHistory.update({
-      where: { id: existing.id },
-      data: updateData,
+    // Document updates go through controlled workflow for self or HR modification
+    const result = await submitSectionOrModificationWorkflow({
+      req,
+      targetUser: ctx.targetUser,
+      section: 'employment',
+      action: 'UPDATE',
+      entityId: existing.id,
+      values: {
+        ...existing,
+        experienceLetterUrl: body.experienceLetterUrl ?? existing.experienceLetterUrl,
+        experienceLetterName: body.experienceLetterName ?? existing.experienceLetterName,
+        employmentReportUrl: body.employmentReportUrl ?? existing.employmentReportUrl,
+        employmentReportName: body.employmentReportName ?? existing.employmentReportName,
+      },
     });
-    const { otpHash: _h, verificationToken: _t, ...safeUpdated } = updated;
-    res.json({ workHistory: safeUpdated });
+    res.json({ message: 'Work history update submitted for approval.', request: result.request, workHistory: existing });
   } catch (err) {
     if (err?.statusCode) return res.status(err.statusCode).json({ error: err.message, code: err.code });
     next(err);
@@ -1698,21 +1755,18 @@ export async function deleteWorkHistory(req, res, next) {
   try {
     const ctx = await resolveProfileContext(req, req.params.id);
     if (ctx.errorStatus) return res.status(ctx.errorStatus).json({ error: ctx.error });
-    if (!ctx.isSelf) {
-      return res.status(403).json({ error: 'Only the employee can delete pending employment records.', code: 'EMPLOYEE_ONLY_FIELD' });
-    }
-    assertEditableSelfSection(ctx.targetUser, 'employment', ctx.approverName);
-
-    const existing = await prisma.workHistory.findFirst({
-      where: { id: req.params.whId, userId: ctx.targetUser.id },
+    const result = await submitSectionOrModificationWorkflow({
+      req,
+      targetUser: ctx.targetUser,
+      section: 'employment',
+      action: 'DELETE',
+      entityId: req.params.whId,
+      values: {},
     });
-    if (!existing) return res.status(404).json({ error: 'Employment history record not found' });
-    if (existing.verifiedStatus === 'VERIFIED') {
-      return res.status(403).json({ error: 'Verified previous employment cannot be deleted.', code: 'RECORD_APPROVED_LOCKED' });
-    }
-
-    await prisma.workHistory.delete({ where: { id: existing.id } });
-    res.json({ deleted: true });
+    res.json({
+      message: 'Employment removal submitted for approval.',
+      request: result.request,
+    });
   } catch (err) {
     if (err?.statusCode) return res.status(err.statusCode).json({ error: err.message, code: err.code });
     next(err);
@@ -2023,8 +2077,8 @@ export async function approveAppreciation(req, res, next) {
   try {
     const ctx = await resolveProfileContext(req, req.params.id);
     if (ctx.errorStatus) return res.status(ctx.errorStatus).json({ error: ctx.error });
-    if (!ctx.isHrOrAdmin && !ctx.isReportingManager) {
-      return res.status(403).json({ error: 'Only HR or Reporting Manager can approve appreciations.' });
+    if (ctx.isSelf || (!ctx.isHrOrAdmin && !ctx.isReportingManager)) {
+      return res.status(403).json({ error: 'Only another authorized HR or Reporting Manager can approve appreciations.' });
     }
 
     const status = req.body?.status === 'REJECTED' ? 'REJECTED' : 'APPROVED';
@@ -2049,8 +2103,8 @@ export async function approveGoalOrProject(req, res, next) {
   try {
     const ctx = await resolveProfileContext(req, req.params.id);
     if (ctx.errorStatus) return res.status(ctx.errorStatus).json({ error: ctx.error });
-    if (!ctx.isReportingManager && !ctx.isHrOrAdmin) {
-      return res.status(403).json({ error: 'Only reporting manager or HR can approve/rate project contributions.' });
+    if (ctx.isSelf || (!ctx.isReportingManager && !ctx.isHrOrAdmin)) {
+      return res.status(403).json({ error: 'Only another reporting manager or HR can approve/rate project contributions.' });
     }
 
     const { source = 'GOAL', rating, status = 'APPROVED' } = req.body || {};

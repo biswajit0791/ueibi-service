@@ -472,8 +472,11 @@ export async function updateTrainingRecord(req, res, next) {
 
     const isHr = hasRole(req.user.role, HR_ROLES);
     const { approvalStatus, ...rest } = parsed.data;
-    if (approvalStatus && !isHr) {
-      return res.status(403).json({ error: 'Only HR/Admin can approve or reject a certification' });
+    if (approvalStatus && (!isHr || req.user.id === employeeId)) {
+      return res.status(403).json({ error: 'Only another authorized HR/Admin can approve or reject a training record.' });
+    }
+    if (record.approvalStatus === 'APPROVED' && req.user.id === employeeId && Object.keys(rest).length > 0) {
+      return res.status(403).json({ error: 'Approved training records cannot be modified by the employee.', code: 'RECORD_APPROVED_LOCKED' });
     }
     const isOwnerOrManager = req.user.id === employeeId || (await canManagerReview(req.user, targetEmployee, req.tenantId));
     if (!isOwnerOrManager && !isHr) {
@@ -512,6 +515,9 @@ export async function deleteTrainingRecord(req, res, next) {
     }
 
     const attachments = await entityAttachmentService.list({ tenantId: req.tenantId, entityType: 'TRAINING_RECORD', entityId: id });
+    if (record.approvalStatus === 'APPROVED' && req.user.id === employeeId) {
+      return res.status(403).json({ error: 'Approved training records cannot be deleted by the employee.', code: 'RECORD_APPROVED_LOCKED' });
+    }
     await Promise.all(attachments.map((a) => entityAttachmentService.delete({ tenantId: req.tenantId, id: a.id })));
     await prisma.trainingRecord.delete({ where: { id } });
 

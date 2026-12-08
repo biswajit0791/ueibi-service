@@ -1,4 +1,5 @@
 import { prisma } from '../lib/prisma.js';
+import { canActorReviewTargetUser } from '../services/profileApproval.service.js';
 import { emitToTenant } from '../lib/socket.js';
 import {
   VALID_TASK_STATUSES,
@@ -148,10 +149,15 @@ export async function getMyOnboarding(req, res, next) {
       });
     }
 
+    const [sectionStates, pendingRequests] = await Promise.all([
+      prisma.profileSectionState.findMany({ where: { tenantId, employeeId: userId } }),
+      prisma.profileChangeRequest.findMany({ where: { tenantId, employeeId: userId, status: 'PENDING' } }),
+    ]);
+
     res.json({
       onboarding: serializeOnboardingRecord(onboarding, req.user),
       alreadyCompleted: userRow.onboardingStatus === 'COMPLETED' && (!onboarding || onboarding.overallStatus === 'COMPLETED'),
-      profileChecklist: computeOnboardingProfileChecklist(userRow),
+      profileChecklist: computeOnboardingProfileChecklist(userRow, sectionStates, pendingRequests),
       viewerScopes,
     });
   } catch (err) {
@@ -667,6 +673,19 @@ export async function reviewOnboardingDocument(req, res, next) {
     });
     if (!existing) {
       return res.status(404).json({ error: 'Onboarding document not found.' });
+    }
+    if (existing.employeeId === req.user.id) {
+      return res.status(403).json({
+        error: 'You cannot approve or reject your own onboarding documents.',
+        code: 'SELF_APPROVAL_FORBIDDEN',
+      });
+    }
+    const targetEmp = await prisma.tenantUser.findFirst({
+      where: { id: existing.employeeId, tenantId, isDeleted: false },
+    });
+    const rev = await canActorReviewTargetUser(req, targetEmp);
+    if (!rev.allowed) {
+      return res.status(rev.statusCode || 403).json({ error: rev.error, code: rev.code });
     }
 
     const updated = await prisma.$transaction(async (tx) => {

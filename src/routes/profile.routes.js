@@ -36,6 +36,7 @@ import {
   rejectProfileChangeRequest,
   approveProfileSection,
   rejectProfileSection,
+  getProfileAuditLogs,
 } from '../controllers/profileChangeRequest.controller.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requireTenant } from '../middleware/tenantScope.js';
@@ -49,13 +50,15 @@ router.use('/profile', requireAuth, requireTenant);
 // Self-service password change
 router.post('/profile/change-password', changeMyPassword);
 
-// HR Profile Change-Request Approval Workflow (must register before /profile/:id)
+// HR & Hierarchy Profile Change-Request Approval Workflow (must register before /profile/:id)
 router.get('/profile/change-requests', listProfileChangeRequests);
-router.post('/profile/change-requests/:requestId/approve', authorize('SUPER_ADMIN', 'ADMIN', 'CMD', 'HR'), approveProfileChangeRequest);
-router.post('/profile/change-requests/:requestId/reject', authorize('SUPER_ADMIN', 'ADMIN', 'CMD', 'HR'), rejectProfileChangeRequest);
+router.post('/profile/change-requests/:requestId/approve', approveProfileChangeRequest);
+router.post('/profile/change-requests/:requestId/reject', rejectProfileChangeRequest);
 router.post('/profile/:id/change-requests', submitProfileChangeRequest);
-router.post('/profile/:id/sections/:sectionKey/approve', authorize('SUPER_ADMIN', 'ADMIN', 'CMD', 'HR'), approveProfileSection);
-router.post('/profile/:id/sections/:sectionKey/reject', authorize('SUPER_ADMIN', 'ADMIN', 'CMD', 'HR'), rejectProfileSection);
+router.post('/profile/:id/sections/:sectionKey/submit', submitProfileChangeRequest);
+router.post('/profile/:id/sections/:sectionKey/approve', approveProfileSection);
+router.post('/profile/:id/sections/:sectionKey/reject', rejectProfileSection);
+router.get('/profile/:id/audit-logs', getProfileAuditLogs);
 
 // Full dossier read (supports /profile and /profile/:id)
 router.get('/profile', getProfileDossier);
@@ -63,8 +66,8 @@ router.get('/profile/:id', getProfileDossier);
 
 // Profile edits
 router.patch('/profile/:id/self', updateSelfProfile);
-router.patch('/profile/:id/hr-header', authorize('SUPER_ADMIN', 'ADMIN', 'HR'), updateHrHeaderProfile);
-router.post('/profile/:id/hr-approve-page', authorize('SUPER_ADMIN', 'ADMIN', 'CMD', 'HR'), hrApproveProfilePage);
+router.patch('/profile/:id/hr-header', authorize('SUPER_ADMIN', 'ADMIN', 'CMD', 'HR'), updateHrHeaderProfile);
+router.post('/profile/:id/hr-approve-page', hrApproveProfilePage);
 
 // Nominees
 router.post('/profile/:id/nominees', addNominee);
@@ -74,12 +77,12 @@ router.delete('/profile/:id/nominees/:nomineeId', deleteNominee);
 router.post('/profile/:id/educations', addEducation);
 router.patch('/profile/:id/educations/:eduId', updateEducation);
 router.delete('/profile/:id/educations/:eduId', deleteEducation);
-router.patch('/profile/:id/educations/:eduId/approve', authorize('SUPER_ADMIN', 'ADMIN', 'HR'), approveEducation);
+router.patch('/profile/:id/educations/:eduId/approve', approveEducation);
 
 router.post('/profile/:id/certifications', addCertification);
 router.patch('/profile/:id/certifications/:certId', updateCertification);
 router.delete('/profile/:id/certifications/:certId', deleteCertification);
-router.patch('/profile/:id/certifications/:certId/approve', authorize('SUPER_ADMIN', 'ADMIN', 'HR'), approveCertification);
+router.patch('/profile/:id/certifications/:certId/approve', approveCertification);
 
 // Employment history & Ex-HR verification / document upload
 router.post('/profile/:id/work-history', addWorkHistory);
