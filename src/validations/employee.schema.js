@@ -45,6 +45,7 @@ export const listEmployeesQuerySchema = z.object({
   role: z.enum(['SUPER_ADMIN', 'ADMIN', 'CMD', 'HR', 'FINANCE', 'MANAGER', 'EMPLOYEE', 'STUDENT', 'MENTOR']).optional(),
   status: z.enum(['INVITED', 'ACTIVE', 'EXITED']).optional(),
   department: z.string().max(120).optional(),
+  departmentId: z.string().cuid().nullable().optional(),
   empType: z.enum(['PERMANENT', 'CONTRACT', 'PROBATION', 'INTERN', 'PART_TIME']).optional(),
   verificationStatus: z.enum(['ALL', 'PENDING_HR', 'VERIFIED', 'PENDING_SETUP', 'UNVERIFIED', 'PENDING_UEIBI']).optional(),
   onboardingStatus: z.enum(['ALL', 'PENDING', 'IN_PROGRESS', 'COMPLETED']).optional(),

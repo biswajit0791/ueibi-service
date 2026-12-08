@@ -26,16 +26,21 @@ export function requirePermission(permissionKey, options = {}) {
       let context = {};
       if (typeof options.resolveTarget === 'function') {
         try {
-          context = options.resolveTarget(req) || {};
+          context = await options.resolveTarget(req);
+          if (!context?.targetUserId && !context?.targetDepartment) {
+            return res.status(404).json({ error: 'Authorization target not found' });
+          }
         } catch (targetErr) {
-          console.warn('[requirePermission] Error resolving data context target:', targetErr.message);
+          return next(targetErr);
         }
       } else {
         // Default target inference from params
-        const targetUserId = req.params.employeeId || req.params.userId || req.body.employeeId || req.body.userId;
-        const targetDepartment = req.params.department || req.body.department;
+        const targetUserId = req.params.employeeId || req.params.userId || req.body?.employeeId || req.body?.userId;
+        const targetDepartment = req.params.department || req.body?.department;
+        const targetDepartmentId = req.params.departmentId || req.body?.departmentId;
         if (targetUserId) context.targetUserId = targetUserId;
         if (targetDepartment) context.targetDepartment = targetDepartment;
+        if (targetDepartmentId) context.targetDepartmentId = targetDepartmentId;
       }
 
       const check = await checkUserPermission(tenantId, userId, permissionKey, context);

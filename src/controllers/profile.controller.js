@@ -1619,33 +1619,35 @@ export async function sendWorkHistoryVerificationLink(req, res, next) {
     const baseFrontend = (env.frontendOrigin || 'http://localhost:5173').replace(/\/+$/, '');
     const verificationUrl = `${baseFrontend}/verify-conduct/${token}`;
 
-    try {
-      await sendMail({
-        to: finalHrEmail,
-        subject: `Karyam Employment Reference Request for ${ctx.targetUser.name} (${existing.companyName})`,
-        text: `Hello ${finalHrName},\n\n${ctx.targetUser.name} has authorized and requested you to submit an official Employment Reference regarding their tenure at ${existing.companyName}.\n\nVerify with your email OTP and submit the form here:\n${verificationUrl}\n\nThis secure link expires in 7 days.`,
-        html: `
-          <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; padding: 24px; color: #1e1b4b; background: #f5f4fb;">
-            <div style="max-width: 560px; margin: 0 auto; background: #ffffff; border: 1px solid #e5e2f7; border-radius: 14px; padding: 24px;">
-              <h2 style="margin: 0 0 8px; color: #5b21b6;">Karyam | Employment Reference Request</h2>
-              <p style="font-size: 14px; color: #475569; line-height: 1.6;">
-                Hello <strong>${finalHrName}</strong> (${finalHrDesignation}),<br /><br />
-                <strong>${ctx.targetUser.name}</strong> has authorized and requested you to provide a professional employment reference regarding their role at <strong>${existing.companyName}</strong>.
-              </p>
-              <p style="font-size: 13px; color: #64748b;">
-                Click below to sign in as a guest with your email (<strong>${finalHrEmail}</strong>), verify via a one-time OTP, and complete the reference form.
-              </p>
-              <a href="${verificationUrl}" style="display: inline-block; margin: 14px 0; padding: 11px 22px; background: linear-gradient(135deg, #6d28d9, #4f46e5); color: #ffffff; text-decoration: none; font-weight: 700; border-radius: 10px;">
-                Open Employment Reference Form
-              </a>
-              <p style="font-size: 12px; color: #94a3b8; margin-top: 12px;">Link valid for 7 days and expires immediately once submitted.</p>
-            </div>
+    const mailRes = await sendMail({
+      to: finalHrEmail,
+      subject: `Karyam Employment Reference Request for ${ctx.targetUser.name} (${existing.companyName})`,
+      text: `Hello ${finalHrName},\n\n${ctx.targetUser.name} has authorized and requested you to submit an official Employment Reference regarding their tenure at ${existing.companyName}.\n\nVerify with your email OTP and submit the form here:\n${verificationUrl}\n\nThis secure link expires in 7 days.`,
+      html: `
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; padding: 24px; color: #1e1b4b; background: #f5f4fb;">
+          <div style="max-width: 560px; margin: 0 auto; background: #ffffff; border: 1px solid #e5e2f7; border-radius: 14px; padding: 24px;">
+            <h2 style="margin: 0 0 8px; color: #5b21b6;">Karyam | Employment Reference Request</h2>
+            <p style="font-size: 14px; color: #475569; line-height: 1.6;">
+              Hello <strong>${finalHrName}</strong> (${finalHrDesignation}),<br /><br />
+              <strong>${ctx.targetUser.name}</strong> has authorized and requested you to provide a professional employment reference regarding their role at <strong>${existing.companyName}</strong>.
+            </p>
+            <p style="font-size: 13px; color: #64748b;">
+              Click below to sign in as a guest with your email (<strong>${finalHrEmail}</strong>), verify via a one-time OTP, and complete the reference form.
+            </p>
+            <a href="${verificationUrl}" style="display: inline-block; margin: 14px 0; padding: 11px 22px; background: linear-gradient(135deg, #6d28d9, #4f46e5); color: #ffffff; text-decoration: none; font-weight: 700; border-radius: 10px;">
+              Open Employment Reference Form
+            </a>
+            <p style="font-size: 12px; color: #94a3b8; margin-top: 12px;">Link valid for 7 days and expires immediately once submitted.</p>
           </div>
-        `,
-        event: 'EX_EMPLOYER_VERIFICATION_REQUESTED',
+        </div>
+      `,
+      event: 'EX_EMPLOYER_VERIFICATION_REQUESTED',
+    });
+
+    if (mailRes.status !== 'SENT') {
+      return res.status(502).json({
+        error: `Failed to send verification email to ${finalHrEmail}: ${mailRes.error || 'SMTP error'}`,
       });
-    } catch (mailErr) {
-      console.warn('[work-history/send-link] Email dispatch warning:', mailErr.message);
     }
 
     const { otpHash: _h, verificationToken: _t, ...safeUpdated } = updated;

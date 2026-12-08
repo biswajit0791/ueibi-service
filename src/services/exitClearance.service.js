@@ -218,6 +218,7 @@ export async function ensureClearanceRows(exits) {
   if (!exits || exits.length === 0) return exits;
 
   for (const exit of exits) {
+    if (exit.exitStatus === 'COMPLETED') continue;
     const existing = exit.clearances || [];
     const existingKeys = new Set(existing.map((c) => c.key));
 

@@ -1,5 +1,6 @@
 import { prisma } from '../lib/prisma.js';
 import { emitToTenant, emitToUser } from '../lib/socket.js';
+import { sendMail } from '../lib/mailer.js';
 import {
   SECTION_META,
   SECTION_LABELS,
@@ -63,7 +64,39 @@ export async function loadExistingChildRecord(section, entityId, userId, tenantI
   return null;
 }
 
+function normalizeAttachmentList(rawList, fallbackUrl = '', fallbackName = '') {
+  const list = Array.isArray(rawList)
+    ? rawList
+        .map((item) => {
+          if (!item || typeof item !== 'object') return null;
+          const fileUrl = String(item.fileUrl || item.url || item.path || '').trim();
+          const fileName = String(item.fileName || item.originalName || item.name || '').trim();
+          if (!fileUrl) return null;
+          return {
+            fileUrl,
+            fileName: fileName || fileUrl.split('/').pop() || 'Document',
+            size: Number.isFinite(Number(item.size)) ? Number(item.size) : null,
+            mimeType: item.mimeType ? String(item.mimeType) : null,
+          };
+        })
+        .filter(Boolean)
+    : [];
+
+  if (fallbackUrl && !list.some((f) => f.fileUrl === fallbackUrl)) {
+    list.unshift({
+      fileUrl: fallbackUrl,
+      fileName: fallbackName || fallbackUrl.split('/').pop() || 'Document',
+      size: null,
+      mimeType: null,
+    });
+  }
+  return list;
+}
+
 function sanitizeEducationEntry(raw) {
+  const docUrl = String(raw?.documentUrl || '').trim();
+  const docName = String(raw?.documentName || '').trim();
+  const attachments = normalizeAttachmentList(raw?.attachments, docUrl, docName);
   const next = {
     qualification: String(raw?.qualification || '').trim(),
     institutionName: String(raw?.institutionName || '').trim(),
@@ -72,8 +105,9 @@ function sanitizeEducationEntry(raw) {
     passingYear: String(raw?.passingYear || '').trim(),
     resultType: ['Percentage', 'CGPA', 'Grade'].includes(raw?.resultType) ? raw.resultType : 'CGPA',
     percentageCgpa: String(raw?.percentageCgpa || '').trim(),
-    documentUrl: String(raw?.documentUrl || '').trim(),
-    documentName: String(raw?.documentName || '').trim(),
+    documentUrl: docUrl || attachments[0]?.fileUrl || '',
+    documentName: docName || attachments[0]?.fileName || '',
+    attachments,
   };
   if (!next.qualification || !next.institutionName) {
     throw Object.assign(new Error('Qualification and institution are required.'), { statusCode: 400 });
@@ -83,6 +117,11 @@ function sanitizeEducationEntry(raw) {
 
 function sanitizeCertificationEntry(raw) {
   const hasNoExpiry = Boolean(raw?.noExpiry) || !raw?.expiryDate;
+  const docUrl = String(raw?.documentUrl || '').trim();
+  const docName = String(raw?.documentName || '').trim();
+  const attachments = normalizeAttachmentList(raw?.attachments, docUrl, docName);
+  const rawCat = String(raw?.category || 'CERTIFICATION').trim().toUpperCase();
+  const category = ['CERTIFICATION', 'COURSE', 'TRAINING'].includes(rawCat) ? rawCat : 'CERTIFICATION';
   const next = {
     name: String(raw?.name || '').trim(),
     issuingOrganization: String(raw?.issuingOrganization || '').trim(),
@@ -90,8 +129,10 @@ function sanitizeCertificationEntry(raw) {
     expiryDate: hasNoExpiry ? '' : String(raw?.expiryDate || '').trim(),
     noExpiry: hasNoExpiry,
     credentialId: String(raw?.credentialId || '').trim(),
-    documentUrl: String(raw?.documentUrl || '').trim(),
-    documentName: String(raw?.documentName || '').trim(),
+    category,
+    documentUrl: docUrl || attachments[0]?.fileUrl || '',
+    documentName: docName || attachments[0]?.fileName || '',
+    attachments,
   };
   if (!next.name || !next.issuingOrganization) {
     throw Object.assign(new Error('Certification name and issuing organization are required.'), { statusCode: 400 });
@@ -100,6 +141,9 @@ function sanitizeCertificationEntry(raw) {
 }
 
 function sanitizeEmploymentEntry(raw) {
+  const expUrl = String(raw?.experienceLetterUrl || '').trim();
+  const expName = String(raw?.experienceLetterName || '').trim();
+  const attachments = normalizeAttachmentList(raw?.attachments, expUrl, expName);
   const next = {
     companyName: String(raw?.companyName || '').trim(),
     companyWebsite: String(raw?.companyWebsite || '').trim(),
@@ -116,10 +160,11 @@ function sanitizeEmploymentEntry(raw) {
     exHrDesignation: String(raw?.exHrDesignation || '').trim(),
     exHrEmail: raw?.exHrEmail ? String(raw.exHrEmail).trim().toLowerCase() : '',
     exHrPhone: String(raw?.exHrPhone || '').trim(),
-    experienceLetterUrl: String(raw?.experienceLetterUrl || '').trim(),
-    experienceLetterName: String(raw?.experienceLetterName || '').trim(),
+    experienceLetterUrl: expUrl || attachments[0]?.fileUrl || '',
+    experienceLetterName: expName || attachments[0]?.fileName || '',
     employmentReportUrl: String(raw?.employmentReportUrl || '').trim(),
     employmentReportName: String(raw?.employmentReportName || '').trim(),
+    attachments,
   };
   if (!next.companyName || !next.designation || !next.startDate) {
     throw Object.assign(new Error('Company name, designation, and start date are required.'), { statusCode: 400 });
@@ -756,6 +801,7 @@ export async function applyApprovedSectionPayloadTx(tx, {
           percentageCgpa: newValues.percentageCgpa || null,
           documentUrl: newValues.documentUrl || null,
           documentName: newValues.documentName || null,
+          attachments: Array.isArray(newValues.attachments) ? newValues.attachments : [],
           approvalStatus: 'APPROVED',
           approvedById: approverId,
           approvedByName: approverName,
@@ -778,6 +824,7 @@ export async function applyApprovedSectionPayloadTx(tx, {
           percentageCgpa: item.percentageCgpa || null,
           documentUrl: item.documentUrl || null,
           documentName: item.documentName || null,
+          attachments: Array.isArray(item.attachments) ? item.attachments : [],
           approvalStatus: 'APPROVED',
           approvedById: approverId,
           approvedByName: approverName,
@@ -804,8 +851,10 @@ export async function applyApprovedSectionPayloadTx(tx, {
           expiryDate: newValues.noExpiry ? null : (newValues.expiryDate ? new Date(newValues.expiryDate) : null),
           noExpiry: Boolean(newValues.noExpiry),
           credentialId: newValues.credentialId || null,
+          category: newValues.category || 'CERTIFICATION',
           documentUrl: newValues.documentUrl || null,
           documentName: newValues.documentName || null,
+          attachments: Array.isArray(newValues.attachments) ? newValues.attachments : [],
           status: nextStatus,
           approvalStatus: 'APPROVED',
           approvedById: approverId,
@@ -828,8 +877,10 @@ export async function applyApprovedSectionPayloadTx(tx, {
           expiryDate: item.noExpiry ? null : (item.expiryDate ? new Date(item.expiryDate) : null),
           noExpiry: Boolean(item.noExpiry),
           credentialId: item.credentialId || null,
+          category: item.category || 'CERTIFICATION',
           documentUrl: item.documentUrl || null,
           documentName: item.documentName || null,
+          attachments: Array.isArray(item.attachments) ? item.attachments : [],
           status: nextStatus,
           approvalStatus: 'APPROVED',
           approvedById: approverId,
@@ -869,6 +920,7 @@ export async function applyApprovedSectionPayloadTx(tx, {
           experienceLetterName: newValues.experienceLetterName || null,
           employmentReportUrl: newValues.employmentReportUrl || null,
           employmentReportName: newValues.employmentReportName || null,
+          attachments: Array.isArray(newValues.attachments) ? newValues.attachments : [],
         },
       });
       return;
@@ -897,6 +949,7 @@ export async function applyApprovedSectionPayloadTx(tx, {
           experienceLetterName: item.experienceLetterName || null,
           employmentReportUrl: item.employmentReportUrl || null,
           employmentReportName: item.employmentReportName || null,
+          attachments: Array.isArray(item.attachments) ? item.attachments : [],
           verifiedStatus: 'PENDING',
         },
       });
@@ -1003,7 +1056,12 @@ export async function submitSectionOrModificationWorkflow({
     Boolean(latestSectionReq)
   );
 
-  // Enforce One-Time Initial Submission + Controlled Rejection Correction for Employees
+  // Enforce One-Time Initial Submission + Controlled Rejection Correction for single-record sections,
+  // while permitting multiple independent CREATE entries for multi-entry sections
+  // (education, certification/courses, previous employment, nominees).
+  const MULTI_ENTRY_SECTIONS = new Set(['education', 'certification', 'employment', 'nominee_details']);
+  const isMultiEntryCreate = MULTI_ENTRY_SECTIONS.has(section) && normalizedAction === 'CREATE' && !entityId;
+
   let submissionType = 'INITIAL_SUBMISSION';
   let resolvedParentId = null;
 
@@ -1015,28 +1073,30 @@ export async function submitSectionOrModificationWorkflow({
       });
     }
 
-    if (currentStatus === 'PENDING_APPROVAL') {
-      throw Object.assign(
-        new Error(`${SECTION_LABELS[section]} is already pending approval. Duplicate submissions are not allowed.`),
-        { statusCode: 403, code: 'SECTION_PENDING_LOCKED' }
-      );
-    }
-
-    if (hasUsedInitial) {
-      if (currentStatus === 'REJECTED' && (sectionState ? sectionState.resubmissionAllowed : true)) {
-        // Controlled single resubmission after explicit rejection
-        submissionType = 'RESUBMISSION';
-        resolvedParentId = parentRequestId || sectionState?.latestRequestId || latestSectionReq?.id || null;
-      } else if (currentStatus === 'APPROVED' && ['HR', 'ADMIN', 'CMD', 'SUPER_ADMIN'].includes(actorRole)) {
-        // HR / Leadership initiating a correction on their own approved profile -> must go through higher authority
-        submissionType = 'HR_MODIFICATION';
-      } else {
+    if (!isMultiEntryCreate) {
+      if (currentStatus === 'PENDING_APPROVAL') {
         throw Object.assign(
-          new Error(
-            `You have already submitted ${SECTION_LABELS[section]}. Future modifications must be initiated by authorized HR.`
-          ),
-          { statusCode: 403, code: 'SECTION_LOCKED_AFTER_SUBMISSION' }
+          new Error(`${SECTION_LABELS[section]} is already pending approval. Duplicate submissions are not allowed.`),
+          { statusCode: 403, code: 'SECTION_PENDING_LOCKED' }
         );
+      }
+
+      if (hasUsedInitial) {
+        if (currentStatus === 'REJECTED' && (sectionState ? sectionState.resubmissionAllowed : true)) {
+          // Controlled single resubmission after explicit rejection
+          submissionType = 'RESUBMISSION';
+          resolvedParentId = parentRequestId || sectionState?.latestRequestId || latestSectionReq?.id || null;
+        } else if (currentStatus === 'APPROVED' && ['HR', 'ADMIN', 'CMD', 'SUPER_ADMIN'].includes(actorRole)) {
+          // HR / Leadership initiating a correction on their own approved profile -> must go through higher authority
+          submissionType = 'HR_MODIFICATION';
+        } else {
+          throw Object.assign(
+            new Error(
+              `You have already submitted ${SECTION_LABELS[section]}. Future modifications must be initiated by authorized HR.`
+            ),
+            { statusCode: 403, code: 'SECTION_LOCKED_AFTER_SUBMISSION' }
+          );
+        }
       }
     }
   } else {
@@ -1092,7 +1152,7 @@ export async function submitSectionOrModificationWorkflow({
 
   const now = new Date();
   const nextVersion = Math.max(sectionState?.version || 0, latestSectionReq?.version || 0) + 1;
-  const lockScope = entityId || '__SECTION__';
+  const lockScope = entityId || (isMultiEntryCreate ? `CREATE:${Date.now()}-${Math.random().toString(36).slice(2, 8)}` : '__SECTION__');
   const pendingLockKey = `${tenantId}:${targetUser.id}:${section}:${lockScope}`;
 
   try {
@@ -1367,8 +1427,28 @@ export async function submitSectionOrModificationWorkflow({
       for (const rid of txResult.notifyRecipientIds) {
         emitToUser(rid, 'notification', { type: 'PROFILE_CHANGE_REQUESTED', entityId: txResult.request.id });
       }
+      if (!txResult.autoApplied && txResult.notifyRecipientIds.length > 0) {
+        const approvers = await prisma.tenantUser.findMany({
+          where: { id: { in: txResult.notifyRecipientIds }, isDeleted: false },
+          select: { email: true, name: true },
+        });
+        const tenantInfo = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { companyName: true } });
+        const companyLabel = tenantInfo?.companyName || 'Karyam';
+        for (const ap of approvers) {
+          if (ap.email) {
+            sendMail({
+              to: ap.email,
+              fromName: `${companyLabel} via Karyam`,
+              subject: `Profile Approval Required: ${targetUser.name} — ${SECTION_LABELS[section]}`,
+              html: `<p>Hi ${ap.name || 'Approver'},</p><p><strong>${targetUser.name}</strong> has submitted <strong>${SECTION_LABELS[section]}</strong> for HR/Hierarchy review at <strong>${companyLabel}</strong>.</p>`,
+              text: `${targetUser.name} submitted ${SECTION_LABELS[section]} for review.`,
+              event: 'PROFILE_SUBMISSION_NOTIFICATION',
+            }).catch(() => {});
+          }
+        }
+      }
     } catch {
-      // Non-fatal socket notification failure
+      // Non-fatal socket/email notification failure
     }
 
     return txResult;
@@ -1568,8 +1648,18 @@ export async function approveProfileRequestWorkflow({ req, requestId, remarks = 
       employeeId: updatedRequest.employeeId,
       status: 'APPROVED',
     });
+    const empEmail = updatedRequest.employee?.personalEmail || updatedRequest.employee?.email;
+    if (empEmail) {
+      sendMail({
+        to: empEmail,
+        subject: `Approved: ${updatedRequest.sectionLabel}`,
+        html: `<p>Hi ${updatedRequest.employee?.name || 'Employee'},</p><p>Your <strong>${updatedRequest.sectionLabel}</strong> submission has been approved by <strong>${approverName}</strong>.</p>`,
+        text: `Your ${updatedRequest.sectionLabel} submission has been approved by ${approverName}.`,
+        event: 'PROFILE_CHANGE_APPROVED',
+      }).catch(() => {});
+    }
   } catch {
-    // Non-fatal socket failure
+    // Non-fatal socket/email failure
   }
 
   return updatedRequest;
@@ -1713,8 +1803,18 @@ export async function rejectProfileRequestWorkflow({ req, requestId, rejectionRe
       employeeId: initialRow.employeeId,
       status: 'REJECTED',
     });
+    const empEmail = initialRow.employee?.personalEmail || initialRow.employee?.email;
+    if (empEmail) {
+      sendMail({
+        to: empEmail,
+        subject: `Action Required: ${initialRow.sectionLabel} Returned`,
+        html: `<p>Hi ${initialRow.employee?.name || 'Employee'},</p><p>Your <strong>${initialRow.sectionLabel}</strong> submission was returned by <strong>${reviewerName}</strong> with remarks:</p><blockquote>${cleanReason}</blockquote>`,
+        text: `Your ${initialRow.sectionLabel} submission was returned by ${reviewerName}: ${cleanReason}`,
+        event: 'PROFILE_CHANGE_REJECTED',
+      }).catch(() => {});
+    }
   } catch {
-    // Non-fatal socket failure
+    // Non-fatal socket/email failure
   }
 
   return updated;

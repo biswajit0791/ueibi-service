@@ -140,9 +140,9 @@ export async function initiateExit(req, res, next) {
       });
     }
 
-    // If a previous completed exit exists, delete it to allow re-initiation (edge case)
+    // Preserve the completed exit and its assignment and clearance history.
     if (existing) {
-      await prisma.exitDetails.delete({ where: { userId: employeeId } });
+      return res.status(409).json({ error: 'A completed exit already exists for this employment record' });
     }
 
     const exitDetails = await prisma.$transaction(async (tx) => {
@@ -218,7 +218,7 @@ export async function saveExitInterview(req, res, next) {
     }
 
     const updated = await prisma.exitDetails.update({
-      where: { id },
+      where: { id, tenantId: req.tenantId, exitStatus: { not: 'COMPLETED' } },
       data: {
         exitInterviewNotes: parsed.data.exitInterviewNotes,
         exitInterviewDate: new Date(parsed.data.exitInterviewDate),
@@ -491,7 +491,7 @@ export async function approveClearance(req, res, next) {
         },
       });
       return tx.exitDetails.update({
-        where: { id },
+        where: { id, tenantId: req.tenantId, exitStatus: { not: 'COMPLETED' } },
         data: { ...legacyUpdate, ...(exitStatus ? { exitStatus } : {}) },
       });
     });
@@ -581,9 +581,21 @@ export async function getExitStatus(req, res, next) {
       return res.status(404).json({ error: 'No exit process found for this employee' });
     }
 
+    const oversight = ['HR', 'ADMIN', 'SUPER_ADMIN', 'CMD'].includes(req.user.role);
+    if (!oversight && req.user.id !== employeeId && req.user.role !== 'FINANCE' && found.user?.managerId !== req.user.id) {
+      return res.status(403).json({ error: 'Employee is outside your reporting relationship' });
+    }
     const [{ exit: withRows, clearances }] = await presentExits(req.tenantId, [found], req.user);
     const { clearances: _rows, ...exitDetails } = withRows;
     const remarksObj = parseExitRemarks(exitDetails.feedbackRemarks);
+
+    if (!oversight && req.user.id !== employeeId) {
+      return res.json({
+        exitDetails: { id: found.id, userId: employeeId, exitStatus: found.exitStatus, lastWorkingDay: found.lastWorkingDay },
+        clearances: clearances.filter(clearance => clearance.assignedToMe),
+        progress: progressOf(clearances),
+      });
+    }
 
     const dispatchTracking = await getExitDocumentStatuses(found.id, found);
     res.json({
@@ -700,7 +712,7 @@ export async function listMyClearanceInbox(req, res, next) {
         // Deliberately narrower than the HR tracker.
         const { feedbackRemarks, clearanceDetails, documents, user, ...rest } = toListItem(exit, clearances);
         const { personalEmail, ...safeUser } = user || {};
-        return { ...rest, user: safeUser };
+        return { id: exit.id, userId: exit.userId, lastWorkingDay: exit.lastWorkingDay, exitStatus: exit.exitStatus, clearanceProgress: rest.clearanceProgress, clearances: clearances.filter(c => c.assignedToMe), user: safeUser };
       });
 
     const pendingForMe = items.reduce(
@@ -903,7 +915,7 @@ export async function completeExit(req, res, next) {
 
       // 4. Mark exit details as COMPLETED
       await tx.exitDetails.update({
-        where: { id },
+        where: { id, tenantId: req.tenantId, exitStatus: { not: 'COMPLETED' } },
         data: {
           exitStatus: 'COMPLETED',
           // Completing with Finance overridden must not claim the settlement is done.
@@ -993,7 +1005,7 @@ export async function blockExitAccess(req, res, next) {
     await prisma.$transaction([
       // EXITED blocks login and every authenticated request, and frees the license seat.
       prisma.tenantUser.update({ where: { id: found.userId }, data: { status: 'EXITED' } }),
-      prisma.exitDetails.update({ where: { id }, data: { accessBlockedAt: now, accessBlockedBy: actorName } }),
+      prisma.exitDetails.update({ where: { id, tenantId: req.tenantId, exitStatus: { not: 'COMPLETED' } }, data: { accessBlockedAt: now, accessBlockedBy: actorName } }),
     ]);
 
     const licenseStats = await getLicenseStats(tenantId);
@@ -1050,6 +1062,7 @@ export async function generateCertificate(req, res, next) {
       return res.status(404).json({ error: 'Exit record not found' });
     }
 
+    if (exitDetails.exitStatus === 'COMPLETED') return res.status(409).json({ error: 'Exit is closed' });
     const lockedReason = await documentsLockedReason(exitDetails.id, req.tenantId);
     if (lockedReason) {
       return res.status(409).json({ error: lockedReason, code: 'DOCUMENTS_LOCKED' });
@@ -1179,26 +1192,26 @@ export async function generateCertificate(req, res, next) {
     // Persist URLs onto ExitDetails model
     if (type === 'relieving') {
       await prisma.exitDetails.update({
-        where: { id },
+        where: { id, tenantId: req.tenantId, exitStatus: { not: 'COMPLETED' } },
         data: { relievingLetterUrl: pdfUrl },
       });
     } else if (type === 'termination') {
       const remarksObj = parseExitRemarks(exitDetails.feedbackRemarks);
       remarksObj.terminationLetterUrl = pdfUrl;
       await prisma.exitDetails.update({
-        where: { id },
+        where: { id, tenantId: req.tenantId, exitStatus: { not: 'COMPLETED' } },
         data: { feedbackRemarks: JSON.stringify(remarksObj) },
       });
     } else if (type === 'service') {
       await prisma.exitDetails.update({
-        where: { id },
+        where: { id, tenantId: req.tenantId, exitStatus: { not: 'COMPLETED' } },
         data: { serviceCertificateUrl: pdfUrl },
       });
     } else if (type === 'refcheck') {
       const remarksObj = parseExitRemarks(exitDetails.feedbackRemarks);
       remarksObj.refCheckProfileUrl = pdfUrl;
       await prisma.exitDetails.update({
-        where: { id },
+        where: { id, tenantId: req.tenantId, exitStatus: { not: 'COMPLETED' } },
         data: { feedbackRemarks: JSON.stringify(remarksObj) },
       });
     }
@@ -1277,6 +1290,7 @@ export async function sendExitDocuments(req, res, next) {
       return res.status(404).json({ error: 'Exit record not found' });
     }
 
+    if (exitDetails.exitStatus === 'COMPLETED') return res.status(409).json({ error: 'Exit is closed' });
     const lockedReason = await documentsLockedReason(exitDetails.id, req.tenantId);
     if (lockedReason) {
       return res.status(409).json({ error: lockedReason, code: 'DOCUMENTS_LOCKED' });
@@ -1368,7 +1382,7 @@ export async function sendExitDocuments(req, res, next) {
     let relievingUrl = exitDetails.relievingLetterUrl;
     if (includeRelieving && !relievingUrl) {
       relievingUrl = await generateRelievingLetter(pdfData);
-      await prisma.exitDetails.update({ where: { id }, data: { relievingLetterUrl: relievingUrl } });
+      await prisma.exitDetails.update({ where: { id, tenantId: req.tenantId, exitStatus: { not: 'COMPLETED' } }, data: { relievingLetterUrl: relievingUrl } });
     }
     if (includeRelieving && relievingUrl) {
       generatedDocs.push({ label: 'Relieving Letter', url: relievingUrl, type: 'relieving' });
@@ -1385,7 +1399,7 @@ export async function sendExitDocuments(req, res, next) {
       pdfData.techRating = exRecord?.techRating || 8;
       pdfData.attitudeRating = exRecord?.attitudeRating || 8;
       serviceUrl = await generateServiceCertificate(pdfData);
-      await prisma.exitDetails.update({ where: { id }, data: { serviceCertificateUrl: serviceUrl } });
+      await prisma.exitDetails.update({ where: { id, tenantId: req.tenantId, exitStatus: { not: 'COMPLETED' } }, data: { serviceCertificateUrl: serviceUrl } });
     }
     if (includeService && serviceUrl) {
       generatedDocs.push({ label: 'Service Certificate', url: serviceUrl, type: 'service' });
@@ -1538,7 +1552,7 @@ export async function sendExitDocuments(req, res, next) {
     });
 
     const actorName = req.user.name || req.user.email || 'HR Operations';
-    const isSuccess = mail?.status !== 'FAILED';
+    const isSuccess = mail?.status === 'SENT' && !mail.providerMessageId?.startsWith('sim_');
     const failureReason = isSuccess ? null : (mail?.error || 'Email server delivery failure');
 
     // ── Audit History: Record each sent document individually in database ──
@@ -1578,7 +1592,7 @@ export async function sendExitDocuments(req, res, next) {
     remarksObj.documentsSentAt = new Date().toISOString();
     remarksObj.documentsSentTo = targetEmail;
     await prisma.exitDetails.update({
-      where: { id },
+      where: { id, tenantId: req.tenantId, exitStatus: { not: 'COMPLETED' } },
       data: { feedbackRemarks: JSON.stringify(remarksObj) },
     });
 

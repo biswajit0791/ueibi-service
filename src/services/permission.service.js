@@ -317,6 +317,7 @@ export async function getEffectiveUserPermissions(tenantId, userId) {
       role: user.role,
       status: user.status,
       employeeId: user.employeeId,
+      departmentId: user.departmentId,
       department: user.department,
       designation: user.designation,
       manager: user.manager,
@@ -357,14 +358,14 @@ export async function checkUserPermission(tenantId, userId, permissionKey, conte
 
   const user = await prisma.tenantUser.findFirst({
     where: { id: userId, tenantId, isDeleted: false },
-    select: { id: true, role: true, status: true, department: true },
+    select: { id: true, role: true, status: true, departmentId: true, isBlocked: true },
   });
 
   if (!user) {
     return { allowed: false, reason: 'User not found or deleted' };
   }
 
-  if (user.status !== 'ACTIVE' && user.status !== 'INVITED') {
+  if (user.isBlocked || (user.status !== 'ACTIVE' && user.status !== 'INVITED')) {
     return { allowed: false, reason: `Account status is ${user.status}` };
   }
 
@@ -375,7 +376,7 @@ export async function checkUserPermission(tenantId, userId, permissionKey, conte
   if (targetUserId) {
     targetUserRecord = await prisma.tenantUser.findFirst({
       where: { id: targetUserId, isDeleted: false },
-      select: { id: true, tenantId: true, department: true, managerId: true },
+      select: { id: true, tenantId: true, departmentId: true, managerId: true },
     });
     if (!targetUserRecord || targetUserRecord.tenantId !== tenantId) {
       return {
@@ -386,9 +387,7 @@ export async function checkUserPermission(tenantId, userId, permissionKey, conte
   }
 
   // Super admins have full organization-wide bypass strictly within their own tenant
-  if (user.role === 'SUPER_ADMIN') {
-    return { allowed: true, reason: 'Super Admin bypass' };
-  }
+
 
   const { effectivePermissions, dataScope } = await getEffectiveUserPermissions(tenantId, userId);
   const perm = effectivePermissions[permissionKey];
@@ -449,10 +448,10 @@ export async function checkUserPermission(tenantId, userId, permissionKey, conte
 
     if (scopeType === 'DEPARTMENT') {
       const allowedDepts = new Set([
-        user.department,
+        user.departmentId,
         ...(Array.isArray(allowedDepartmentIds) ? allowedDepartmentIds : []),
       ]);
-      if (targetUserRecord?.department && allowedDepts.has(targetUserRecord.department)) {
+      if (targetUserRecord?.departmentId && allowedDepts.has(targetUserRecord.departmentId)) {
         return { allowed: true };
       }
       return {
@@ -476,10 +475,10 @@ export async function checkUserPermission(tenantId, userId, permissionKey, conte
   if (targetDepartment) {
     if (scopeType === 'DEPARTMENT') {
       const allowedDepts = new Set([
-        user.department,
+        user.departmentId,
         ...(Array.isArray(allowedDepartmentIds) ? allowedDepartmentIds : []),
       ]);
-      if (allowedDepts.has(targetDepartment)) {
+      if (context.targetDepartmentId && allowedDepts.has(context.targetDepartmentId)) {
         return { allowed: true };
       }
       return {
@@ -489,7 +488,7 @@ export async function checkUserPermission(tenantId, userId, permissionKey, conte
     }
   }
 
-  return { allowed: true };
+  return { allowed: false, reason: 'Unsupported data scope for this resource' };
 }
 
 /**

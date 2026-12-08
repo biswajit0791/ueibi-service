@@ -55,9 +55,9 @@ export function initSocket(server) {
     // Check user block/inactive status and session status
     prisma.tenantUser.findUnique({
       where: { id: decoded.userId },
-      select: { isBlocked: true, isDeleted: true, status: true },
+      select: { isBlocked: true, isDeleted: true, status: true, role: true, tenantId: true, tenant: { select: { status: true } } },
     }).then((user) => {
-      if (!user || user.isBlocked || user.isDeleted || user.status === 'EXITED') {
+      if (!user || user.isBlocked || user.isDeleted || user.status === 'EXITED' || user.tenantId !== decoded.tenantId || user.tenant?.status !== 'ACTIVE') {
         return next(new Error('Authentication error: User account is blocked or inactive'));
       }
 
@@ -66,16 +66,16 @@ export function initSocket(server) {
           where: { id: decoded.sessionId },
           select: { status: true, expiresAt: true },
         }).then((session) => {
-          if (!session || session.status === 'TERMINATED' || session.status === 'LOGGED_OUT' || new Date(session.expiresAt).getTime() < Date.now()) {
+          if (!session || session.status === 'TERMINATED' || session.status === 'LOGGED_OUT' || session.status === 'EXPIRED' || new Date(session.expiresAt).getTime() < Date.now()) {
             return next(new Error('Authentication error: Session terminated or expired'));
           }
-          socket.user = decoded;
+          socket.user = { ...decoded, role: user.role, tenantId: user.tenantId };
           socket.sessionId = decoded.sessionId;
           next();
         });
       }
 
-      socket.user = decoded;
+      socket.user = { ...decoded, role: user.role, tenantId: user.tenantId };
       next();
     }).catch((err) => next(err));
   });
@@ -395,6 +395,22 @@ export function emitDependencyEvent(tenantId, eventName, payload, recipientUserI
     dependencyId: payload.id || payload.dependencyId,
     status: payload.status,
   });
+}
+
+/**
+ * Force-disconnect all live Socket.IO connections for an exited/blocked user.
+ */
+export function disconnectUserSockets(tenantId, userId, reason = 'Access revoked during offboarding') {
+  if (!io || !tenantId || !userId) return 0;
+  const room = `tenant:${tenantId}:user:${userId}`;
+  try {
+    io.to(room).emit('session_terminated', { reason });
+    io.to(room).emit('force_logout', { reason });
+    io.in(room).disconnectSockets(true);
+    return 1;
+  } catch {
+    return 0;
+  }
 }
 
 

@@ -55,6 +55,8 @@ import { requirePermission } from '../middleware/permission.middleware.js';
 const router = Router();
 
 // ── Active Employees ─────────────────────────────────────────────────────────
+const employeeTarget = { resolveTarget: req => ({ targetUserId: req.params.id }) };
+
 router.post('/employees', requireAuth, requireTenant, checkModuleVisibility('employee_records'), authorize('SUPER_ADMIN', 'ADMIN', 'HR', 'MANAGER', 'CMD'), inviteEmployee);
 router.post('/employees/validate-field', requireAuth, requireTenant, validateEmployeeField);
 router.post('/employees/bulk-invite', requireAuth, requireTenant, checkModuleVisibility('employee_records'), authorize('SUPER_ADMIN', 'ADMIN', 'HR', 'MANAGER', 'CMD'), bulkInviteEmployees);
@@ -92,12 +94,12 @@ router.get('/employees/:id/handover-status', requireAuth, requireTenant, getEmpl
 router.post('/employees/:id/verify', requireAuth, requireTenant, checkModuleVisibility('employee_records'), authorize('SUPER_ADMIN', 'ADMIN', 'HR'), verifyEmployee);
 router.patch('/employees/:id/verify', requireAuth, requireTenant, checkModuleVisibility('employee_records'), authorize('SUPER_ADMIN', 'ADMIN', 'HR'), verifyEmployee);
 
-router.patch('/employees/:id', requireAuth, requireTenant, checkModuleVisibility('employee_records'), authorize('SUPER_ADMIN', 'ADMIN', 'HR'), requirePermission('employee.records.edit'), updateEmployee);
-router.delete('/employees/:id', requireAuth, requireTenant, checkModuleVisibility('employee_records'), authorize('SUPER_ADMIN', 'ADMIN', 'HR'), requirePermission('employee.records.delete'), deleteEmployee);
+router.patch('/employees/:id', requireAuth, requireTenant, checkModuleVisibility('employee_records'), authorize('SUPER_ADMIN', 'ADMIN', 'HR'), requirePermission('employee.records.edit', employeeTarget), updateEmployee);
+router.delete('/employees/:id', requireAuth, requireTenant, checkModuleVisibility('employee_records'), authorize('SUPER_ADMIN', 'ADMIN', 'HR'), requirePermission('employee.records.delete', employeeTarget), deleteEmployee);
 
 // Invitation resend & Exit/Reactivation workflows
 router.post('/employees/:id/resend-invite', requireAuth, requireTenant, checkModuleVisibility('employee_records'), authorize('SUPER_ADMIN', 'ADMIN', 'HR', 'MANAGER'), resendInvite);
-router.post('/employees/:id/exit', requireAuth, requireTenant, checkModuleVisibility('employee_records'), authorize('SUPER_ADMIN', 'ADMIN', 'HR'), exitEmployee);
+router.post('/employees/:id/exit', requireAuth, requireTenant, checkModuleVisibility('employee_records'), authorize('SUPER_ADMIN', 'ADMIN', 'HR'), requirePermission('employee.records.delete', employeeTarget), exitEmployee);
 router.post('/employees/:id/reactivate', requireAuth, requireTenant, checkModuleVisibility('employee_records'), authorize('SUPER_ADMIN', 'ADMIN', 'HR'), reactivateEmployee);
 router.post('/employees/:id/restore', requireAuth, requireTenant, checkModuleVisibility('employee_records'), authorize('SUPER_ADMIN', 'ADMIN', 'HR'), restoreExEmployee);
 

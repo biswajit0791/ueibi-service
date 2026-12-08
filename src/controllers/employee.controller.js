@@ -3273,6 +3273,9 @@ export async function updateEmployee(req, res, next) {
         return res.status(400).json({ error: deptRes.error });
       }
       updates.department = deptRes.departmentName;
+      updates.departmentId = deptRes.departmentId || null;
+    } else if (updates.department === '') {
+      updates.departmentId = null;
     }
 
     // Employee ID validation (tenant scoped uniqueness)
