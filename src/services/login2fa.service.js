@@ -359,12 +359,8 @@ export async function verifyLoginChallenge({ challengeId, otp, req }) {
 
   const userCapabilities = await loadCapabilities(user.id);
 
-  let sessionRecord = null;
-  try {
-    sessionRecord = await recordLoginSession({ user, req, loginType: 'EMAIL_OTP_2FA' });
-  } catch (sErr) {
-    console.warn('[AUTH/2FA] Session record warning:', sErr.message);
-  }
+  const sessionRecord = await recordLoginSession({ user, req, loginType: 'EMAIL_OTP_2FA' });
+  if (!sessionRecord?.session?.id) throw new Error('Login session could not be created');
 
   const token = signToken({
     userId: user.id,
@@ -372,7 +368,7 @@ export async function verifyLoginChallenge({ challengeId, otp, req }) {
     role: user.role,
     name: user.name,
     tenantId: user.tenantId,
-    sessionId: sessionRecord?.session?.id || null,
+    sessionId: sessionRecord.session.id,
   });
 
   return {

@@ -5,6 +5,7 @@ import morgan from 'morgan';
 import path from 'node:path';
 import fs from 'node:fs';
 import { env } from './config/env.js';
+import { prisma } from './lib/prisma.js';
 import healthRoutes from './routes/health.routes.js';
 import registrationRoutes from './routes/registration.routes.js';
 import financeRoutes from './routes/finance.routes.js';
@@ -102,13 +103,54 @@ if (!fs.existsSync(corporateGalleryDir)) {
   fs.mkdirSync(corporateGalleryDir, { recursive: true });
 }
 
-const serveUploads = (req, res, next) => {
+const serveUploads = async (req, res, next) => {
   res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
   if (req.method === 'OPTIONS') {
     return res.sendStatus(204);
   }
+
+  // Enforce tenant isolation & authentication on tenant-scoped private document paths (/tenants/:tenantId/...)
+  const tenantMatch = String(req.path || '').match(/^\/?tenants\/([^/]+)\//);
+  if (tenantMatch) {
+    const pathTenantId = tenantMatch[1];
+    try {
+      const { verifyToken } = await import('./lib/jwt.js');
+      const { parseCookies } = await import('./lib/cookies.js');
+      let token = null;
+      const authHeader = req.headers.authorization;
+      if (authHeader && authHeader.startsWith('Bearer ')) {
+        token = authHeader.slice(7);
+      } else if (req.headers.cookie) {
+        const cookies = parseCookies(req.headers.cookie);
+        token = cookies['ueibi_session'] || null;
+      }
+      const decoded = token ? verifyToken(token) : null;
+      if (!decoded || !decoded.userId) {
+        return res.status(401).json({ error: 'Authentication required to access private employee documents' });
+      }
+      if (decoded.tenantId !== pathTenantId && decoded.role !== 'PLATFORM_OWNER') {
+        return res.status(403).json({ error: 'Access denied: cross-tenant document access is forbidden' });
+      }
+      const currentUser = await prisma.tenantUser.findUnique({
+        where: { id: decoded.userId },
+        select: { isDeleted: true, isBlocked: true, status: true, tenantId: true, tenant: { select: { status: true } } },
+      });
+      if (!currentUser || currentUser.isDeleted || currentUser.isBlocked || currentUser.status === 'EXITED' || currentUser.tenantId !== decoded.tenantId || currentUser.tenant?.status !== 'ACTIVE') {
+        return res.status(403).json({ error: 'Current account is not authorized to access this document' });
+      }
+      if (decoded.sessionId) {
+        const session = await prisma.userSession.findUnique({ where: { id: decoded.sessionId }, select: { status: true, expiresAt: true } });
+        if (!session || ['TERMINATED', 'LOGGED_OUT', 'EXPIRED'].includes(session.status) || new Date(session.expiresAt).getTime() < Date.now()) {
+          return res.status(401).json({ error: 'Session expired or revoked' });
+        }
+      }
+    } catch {
+      return res.status(401).json({ error: 'Invalid authentication token' });
+    }
+  }
+
   if (req.query.download === '1' || req.query.download === 'true') {
     const rawName = req.query.filename || path.basename(req.path);
     const safeName = String(rawName).replace(/["\r\n]/g, '');

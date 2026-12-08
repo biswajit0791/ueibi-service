@@ -350,6 +350,8 @@ model TenantUser {
   // Employment Details
   employeeId            String?
   empType               EmploymentType @default(PERMANENT)
+  departmentId          String?
+  memberDepartment      Department? @relation(fields: [tenantId, departmentId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
   department            String?
   designation           String?
   band                  String?
@@ -586,6 +588,7 @@ model TenantUser {
   @@index([tenantId])
   @@index([tenantId, employeeId])
   @@index([tenantId, onboardingStatus])
+  @@index([tenantId, departmentId])
   @@map("tenant_users")
 }
 
@@ -629,6 +632,7 @@ model WorkHistory {
   hrFeedback                String?   @db.Text
   experienceLetterUrl       String?
   experienceLetterName      String?
+  attachments               Json?
   employmentReportUrl       String?
   employmentReportName      String?
   verificationToken         String?   @unique
@@ -667,6 +671,7 @@ model EmployeeEducation {
   percentageCgpa  String?
   documentUrl     String?
   documentName    String?
+  attachments     Json?
   approvalStatus  String     @default("PENDING") // PENDING | APPROVED | REJECTED
   approvedById    String?
   approvedByName  String?
@@ -706,8 +711,10 @@ model EmployeeCertification {
   expiryDate          DateTime?
   noExpiry            Boolean    @default(false)
   credentialId        String?
+  category            String?    @default("CERTIFICATION") // CERTIFICATION | COURSE | TRAINING
   documentUrl         String?
   documentName        String?
+  attachments         Json?
   status              String     @default("VALID") // VALID | EXPIRED | NO_EXPIRY
   approvalStatus      String     @default("PENDING") // PENDING | APPROVED | REJECTED
   approvedById        String?
@@ -906,11 +913,38 @@ model ExitDetails {
   // Generated Certificates
   relievingLetterUrl    String?
   serviceCertificateUrl String?
+  experienceLetterUrl   String?
+  fnfStatementUrl       String?
+
+  // 12-Step Offboarding Workflow Extensions
+  exitType                    String    @default("PLANNED") // PLANNED | UNPLANNED
+  effectiveExitDate           DateTime?
+  supportingDocs              Json?
+  unplannedApprovalStatus     String?   // PENDING | APPROVED | REJECTED
+  unplannedApprovedById       String?
+  unplannedApprovedByName     String?
+  unplannedApprovedAt         DateTime?
+  confirmedRelievingDate      DateTime?
+  relievingDateConfirmedByEmp Boolean   @default(false)
+  relievingDateConfirmedAt    DateTime?
+  progressPercent             Int       @default(0)
+  completedTasksCount         Int       @default(0)
+  totalTasksCount             Int       @default(12)
+  closedAt                    DateTime?
+  closedById                  String?
+  closedByName                String?
 
   // One row per required clearance. The boolean columns above are still
   // written for the four original departments so older readers keep working.
-  clearances ExitClearance[]
+  clearances         ExitClearance[]
   documentDispatches ExitDocumentDispatch[]
+  tasks              ExitTask[]
+  taskAuditLogs      ExitTaskAuditLog[]
+  handoverItems      ExitHandoverItem[]
+  interview          ExitInterview?
+  feedbacks          ExitFeedback[]
+  itClearance        ExitItClearance?
+  settlement         ExitSettlement?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -2027,6 +2061,10 @@ model TenantSettings {
   /// Dynamic role-based dashboard widget and navigation configuration
   dashboardConfig     Json?
 
+  /// Tenant-owned offboarding responsibility bindings. Shape is validated by
+  /// the offboarding service and may contain department and owner IDs.
+  offboardingConfig  Json?
+
   /// Office working hours, break timings, timezone and holiday configuration
   workingHours        Json?
 
@@ -3103,6 +3141,8 @@ model Department {
 
   @@unique([tenantId, name]) // no duplicate names within a tenant
   @@index([tenantId, isActive])
+  members TenantUser[]
+  @@unique([tenantId, id])
   @@map("departments")
 }
 
@@ -4441,4 +4481,196 @@ model OnboardingAuditLog {
 
   @@index([tenantId, onboardingId])
   @@map("onboarding_audit_logs")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Employee Offboarding / 12-Step Exit Management
+// ─────────────────────────────────────────────────────────────────────────────
+
+model ExitTask {
+  id                    String      @id @default(cuid())
+  tenantId              String
+  exitId                String
+  exit                  ExitDetails @relation(fields: [exitId], references: [id], onDelete: Cascade)
+  stepNumber            Int
+  taskKey               String
+  title                 String
+  description           String?     @db.Text
+  assignedDepartmentId  String?
+  assignedDepartmentName String?
+  assignedPosition      String      // Dynamic hierarchy descriptor (e.g. Reporting Manager, IT Dept Head, HR, Finance)
+  assignedOwnerId       String?
+  assignedOwnerName     String?
+  approvalAuthorityId   String?
+  approvalAuthorityName String?
+  isRequired            Boolean     @default(true)
+  status                String      @default("PENDING") // PENDING | IN_PROGRESS | COMPLETED | REJECTED
+  remarks               String?     @db.Text
+  attachments           Json?
+  dueDate               DateTime?
+  completedAt           DateTime?
+  actedById             String?
+  actedByName           String?
+  approvedById          String?
+  approvedByName        String?
+  approvedAt            DateTime?
+  createdAt             DateTime    @default(now())
+  updatedAt             DateTime    @updatedAt
+
+  auditLogs ExitTaskAuditLog[]
+
+  @@unique([exitId, taskKey])
+  @@index([tenantId, assignedOwnerId, status])
+  @@index([exitId, stepNumber])
+  @@map("exit_tasks")
+}
+
+model ExitTaskAuditLog {
+  id            String      @id @default(cuid())
+  tenantId      String
+  exitId        String
+  exit          ExitDetails @relation(fields: [exitId], references: [id], onDelete: Cascade)
+  taskId        String?
+  task          ExitTask?   @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  action        String      // CREATED | ASSIGNED | REASSIGNED | STATUS_CHANGED | APPROVED | REJECTED | COMMENTED | HANDOVER_UPDATED | ACCESS_REVOKED | SETTLEMENT_UPDATED | LETTER_SENT | CLOSED
+  actorId       String?
+  actorName     String?
+  actorRole     String?
+  previousValue Json?
+  newValue      Json?
+  remarks       String?     @db.Text
+  createdAt     DateTime    @default(now())
+
+  @@index([tenantId, exitId, createdAt])
+  @@index([taskId, createdAt])
+  @@map("exit_task_audit_logs")
+}
+
+model ExitHandoverItem {
+  id                String      @id @default(cuid())
+  tenantId          String
+  exitId            String
+  exit              ExitDetails @relation(fields: [exitId], references: [id], onDelete: Cascade)
+  areaTitle         String
+  description       String?     @db.Text
+  handoverToId      String?
+  handoverToName    String
+  targetDate        DateTime?
+  status            String      @default("PENDING") // PENDING | IN_PROGRESS | COMPLETED
+  employeeConfirmed Boolean     @default(false)
+  remarks           String?     @db.Text
+  attachments       Json?
+  sortOrder         Int         @default(0)
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+
+  @@index([tenantId, exitId, sortOrder])
+  @@map("exit_handover_items")
+}
+
+model ExitInterview {
+  id               String      @id @default(cuid())
+  tenantId         String
+  exitId           String      @unique
+  exit             ExitDetails @relation(fields: [exitId], references: [id], onDelete: Cascade)
+  conductedById    String?
+  conductedByName  String?
+  interviewDate    DateTime?
+  durationMinutes  Int?
+  mode             String?     // In-person | Video Call | Phone
+  experienceRating Float?
+  rehireEligibility String?    // Yes | Yes, with conditions | No | Unable to comment
+  whatWorkedWell   String?     @db.Text
+  areasToImprove   String?     @db.Text
+  reasonForLeaving String?     @db.Text
+  suggestions      String?     @db.Text
+  remarks          String?     @db.Text
+  attachments      Json?
+  status           String      @default("DRAFT") // DRAFT | COMPLETED
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+
+  @@index([tenantId, exitId])
+  @@map("exit_interviews")
+}
+
+model ExitFeedback {
+  id                  String      @id @default(cuid())
+  tenantId            String
+  exitId              String
+  exit                ExitDetails @relation(fields: [exitId], references: [id], onDelete: Cascade)
+  feedbackType        String      // MANAGER | HR
+  submittedById       String?
+  submittedByName     String?
+  ratings             Json        // 8 dimensions 1-5
+  overallConduct      String?     // Positive | Neutral | Negative
+  positiveConductTags Json?
+  negativeConductTags Json?
+  rehireEligibility   String?     // Yes | Yes, with conditions | No | Unable to comment
+  feedbackText        String      @db.Text
+  attachmentUrl       String?
+  attachmentName      String?
+  confirmedTrue       Boolean     @default(false)
+  submittedAt         DateTime?
+  createdAt           DateTime    @default(now())
+  updatedAt           DateTime    @updatedAt
+
+  @@unique([exitId, feedbackType])
+  @@index([tenantId, exitId])
+  @@map("exit_feedbacks")
+}
+
+model ExitItClearance {
+  id                       String      @id @default(cuid())
+  tenantId                 String
+  exitId                   String      @unique
+  exit                     ExitDetails @relation(fields: [exitId], references: [id], onDelete: Cascade)
+  checklist                Json        // Array of { key, label, completed, remarks }
+  revokedApps              Json?       // Array of revoked applications/systems
+  sessionsTerminatedCount  Int         @default(0)
+  responsibleId            String?
+  responsibleName          String?
+  revokedAt                DateTime?
+  remarks                  String?     @db.Text
+  status                   String      @default("PENDING") // PENDING | IN_PROGRESS | COMPLETED
+  createdAt                DateTime    @default(now())
+  updatedAt                DateTime    @updatedAt
+
+  @@index([tenantId, exitId])
+  @@map("exit_it_clearances")
+}
+
+model ExitSettlement {
+  id                    String      @id @default(cuid())
+  tenantId              String
+  exitId                String      @unique
+  exit                  ExitDetails @relation(fields: [exitId], references: [id], onDelete: Cascade)
+  pendingSalary         Float       @default(0)
+  unpaidSalary          Float       @default(0)
+  leaveEncashment       Float       @default(0)
+  salaryAdjustments     Float       @default(0)
+  deductions            Float       @default(0)
+  advancesRecoveries    Float       @default(0)
+  otherPayable          Float       @default(0)
+  otherRecoverable      Float       @default(0)
+  grossPayable          Float       @default(0)
+  totalDeductions       Float       @default(0)
+  finalPayableAmount    Float       @default(0)
+  settlementReferenceNo String?
+  clearanceDate         DateTime?
+  financeStatus         String      @default("PENDING") // PENDING | CLEARED | RETURNED | REJECTED
+  paymentMode           String?
+  paymentStatus         String      @default("PENDING") // PENDING | PROCESSED | PAID
+  paymentDate           DateTime?
+  remarks               String?     @db.Text
+  supportingDocs        Json?
+  approvedById          String?
+  approvedByName        String?
+  approvedAt            DateTime?
+  calculationHistory    Json?
+  createdAt             DateTime    @default(now())
+  updatedAt             DateTime    @updatedAt
+
+  @@index([tenantId, financeStatus])
+  @@map("exit_settlements")
 }

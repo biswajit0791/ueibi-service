@@ -80,53 +80,104 @@ function sanitizeEmailBody(rawText) {
     .replace(/(<code>)([A-Za-z0-9-_]+)(<\/code>)/gi, '$1[REDACTED]$3');
 }
 
+function isTransientMailError(errMsg) {
+  return /timeout|econnreset|esocket|eai_again|etimedout|421|450|451|454|temporarily/i.test(String(errMsg || ''));
+}
+
+function validateMailAttachments(attachments = []) {
+  const valid = [];
+  for (const att of attachments) {
+    if (!att || !att.path) {
+      return { ok: false, error: `Attachment path missing for "${att?.filename || 'file'}"` };
+    }
+    try {
+      const stat = fs.statSync(att.path);
+      if (!stat.isFile() || stat.size === 0) {
+        return { ok: false, error: `Attachment file is missing or empty: "${att.filename || att.path}"` };
+      }
+      valid.push({
+        filename: att.filename || path.basename(att.path),
+        path: att.path,
+      });
+    } catch {
+      return { ok: false, error: `Attachment file not accessible on disk: "${att.filename || att.path}"` };
+    }
+  }
+  return { ok: true, valid };
+}
+
 /**
  * @param {object} mail
  * @param {{ filename: string, path: string }[]} [mail.attachments] - local files
  */
-export async function sendMail({ to, subject, html, text, event, registrationId = null, attachments = [] }) {
+export async function sendMail({
+  to,
+  subject,
+  html,
+  text,
+  event,
+  registrationId = null,
+  attachments = [],
+  fromName = null,
+}) {
   let status = 'DEV_LOGGED';
   let providerMessageId = null;
   let error = null;
 
+  const attCheck = validateMailAttachments(attachments);
+  if (!attCheck.ok) {
+    error = attCheck.error;
+    status = 'FAILED';
+    console.error(`[mailer] Attachment validation failed for "${event}" to ${to}: ${error}`);
+    return { status, providerMessageId, messageId: null, error };
+  }
+  const verifiedAttachments = attCheck.valid;
+
   const transport = (env.mailTransport || 'smtp').toLowerCase();
+  const maxAttempts = 3;
 
   if (transport === 'smtp' || transport === 'zoho') {
-    try {
-      const transporter = getSmtpTransporter();
-      let fromAddress = env.mailFrom || env.mailUsername;
-      if (fromAddress.startsWith('@')) fromAddress = `noreply${fromAddress}`;
-      const senderName = env.mailFromName || 'Karyam';
-      const formattedFrom = fromAddress.includes('<') ? fromAddress : `"${senderName}" <${fromAddress}>`;
+    const transporter = getSmtpTransporter();
+    let fromAddress = env.mailFrom || env.mailUsername;
+    if (fromAddress.startsWith('@')) fromAddress = `noreply${fromAddress}`;
+    const senderName = fromName || env.mailFromName || 'Karyam HR';
+    const formattedFrom = fromAddress.includes('<') ? fromAddress : `"${senderName}" <${fromAddress}>`;
 
-      const sendPromise = transporter.sendMail({
-        from: formattedFrom,
-        to,
-        subject,
-        text,
-        html,
-        ...(attachments.length ? { attachments } : {}),
-      });
-      const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('SMTP relay timed out after 15000ms')), 15000)
-      );
-      const info = await Promise.race([sendPromise, timeoutPromise]);
-      status = 'SENT';
-      providerMessageId = info?.messageId || null;
-      console.log(`[mailer] Email sent successfully via SMTP (${event}) to ${to}. MessageId: ${providerMessageId}`);
-    } catch (err) {
-      status = 'FAILED';
-      error = err?.message || String(err);
-      console.error(`[mailer] SMTP send failed for "${event}" to ${to}: ${error}`);
-
-      // If SMTP server is unreachable (connection timeout / refused / ENOTFOUND),
-      // simulate delivery in non-fatal fallback mode with logged event so business
-      // operations (generating and delivering separation documents) are not blocked by broken relays
-      if (process.env.MAIL_SIMULATE_ON_FAILURE === 'true' || env.nodeEnv !== 'production' || /timeout|econnrefused|enotfound/i.test(error)) {
-        console.warn(`[mailer] SMTP server unreachable (${error}). Simulating dispatch fallback for ${to}.`);
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const sendPromise = transporter.sendMail({
+          from: formattedFrom,
+          to,
+          subject,
+          text,
+          html,
+          ...(verifiedAttachments.length ? { attachments: verifiedAttachments } : {}),
+        });
+        const timeoutPromise = new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('SMTP relay timed out after 15000ms')), 15000)
+        );
+        const info = await Promise.race([sendPromise, timeoutPromise]);
         status = 'SENT';
-        providerMessageId = `sim_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+        error = null;
+        providerMessageId = info?.messageId || null;
+        console.log(`[mailer] Email sent successfully via SMTP (${event}) to ${to} (attempt ${attempt}). MessageId: ${providerMessageId}`);
+        break;
+      } catch (err) {
+        status = 'FAILED';
+        error = err?.message || String(err);
+        console.error(`[mailer] SMTP send attempt ${attempt}/${maxAttempts} failed for "${event}" to ${to}: ${error}`);
+        if (attempt < maxAttempts && isTransientMailError(error)) {
+          await new Promise((r) => setTimeout(r, 400 * attempt));
+          continue;
+        }
+        break;
       }
+    }
+
+    if (status === 'FAILED' && process.env.MAIL_SIMULATE_ON_FAILURE === 'true') {
+      console.warn(`[mailer] MAIL_SIMULATE_ON_FAILURE=true fallback activated for ${to}.`);
+      status = 'SENT';
+      providerMessageId = `sim_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
     }
   } else if (transport === 'zeptomail') {
     try {
@@ -176,8 +227,8 @@ export async function sendMail({ to, subject, html, text, event, registrationId 
       if (err?.error?.details) {
         console.error(`[mailer] ZeptoMail error details:`, JSON.stringify(err.error.details));
       }
-      if (process.env.MAIL_SIMULATE_ON_FAILURE === 'true' || env.nodeEnv !== 'production' || /timeout|econnrefused|enotfound/i.test(error)) {
-        console.warn(`[mailer] ZeptoMail fallback activated for ${to}.`);
+      if (process.env.MAIL_SIMULATE_ON_FAILURE === 'true') {
+        console.warn(`[mailer] ZeptoMail MAIL_SIMULATE_ON_FAILURE=true fallback activated for ${to}.`);
         status = 'SENT';
         providerMessageId = `sim_zepto_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
       }

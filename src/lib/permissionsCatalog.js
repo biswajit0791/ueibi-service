@@ -27,7 +27,19 @@ export const PERMISSION_ACTIONS = {
   MANAGE: 'MANAGE',
 };
 
+const exitPermissions = [
+  ['view', 'View permitted exits', 'VIEW'],
+  ['execute', 'Perform assigned exit tasks', 'EDIT'],
+  ['approve', 'Approve assigned exit clearances', 'APPROVE'],
+  ['delegate', 'Reassign exit responsibilities', 'MANAGE'],
+  ['oversight', 'Oversee exit resources within data scope', 'MANAGE'],
+].map(([actionKey, name, action], i) => ({
+  key: 'exit.' + actionKey, name, action, module: 'WORKFORCE',
+  category: 'Offboarding', description: name, sortOrder: 135 + i,
+}));
+
 export const PERMISSIONS_CATALOG = [
+  ...exitPermissions,
   // A. Workspace & Core Operations
   {
     key: 'workspace.dashboard.view',
@@ -870,6 +882,12 @@ export const ROLE_PERMISSION_CEILINGS = {
  * Profiles allow administrators to easily assign granular permission sets to users
  * having the SAME role (e.g. Senior HR vs Junior HR).
  */
+for (const role of ['HR', 'CMD', 'FINANCE', 'MANAGER', 'EMPLOYEE']) {
+  const policy = ROLE_PERMISSION_CEILINGS[role];
+  policy.ceiling.push(...exitPermissions.map(entry => entry.key));
+  policy.defaults.push('exit.view', 'exit.execute', 'exit.approve');
+}
+
 export const DEFAULT_ACCESS_PROFILES = [
   // --- HR PROFILES ---
   {

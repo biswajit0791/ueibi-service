@@ -156,12 +156,8 @@ export async function login(req, res, next) {
       }
     }
 
-    let sessionRecord = null;
-    try {
-      sessionRecord = await recordLoginSession({ user, req, loginType: 'PASSWORD' });
-    } catch (sErr) {
-      console.warn('[AUTH] Session record warning:', sErr.message);
-    }
+    const sessionRecord = await recordLoginSession({ user, req, loginType: 'PASSWORD' });
+    if (!sessionRecord?.session?.id) throw new Error('Login session could not be created');
 
     const token = signToken({
       userId: user.id,
@@ -169,7 +165,7 @@ export async function login(req, res, next) {
       role: user.role,
       name: user.name,
       tenantId: user.tenantId,
-      sessionId: sessionRecord?.session?.id || null,
+      sessionId: sessionRecord.session.id,
     });
 
     // Set HTTP-only session cookie
