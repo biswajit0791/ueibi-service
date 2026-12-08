@@ -582,7 +582,7 @@ export async function getEmployeeHierarchyChain(tenantId, employeeId, caller = n
  * Strict cycle detection prevents an employee from reporting to themselves
  * or to any of their own subordinates.
  */
-export async function assignEmployeeManager(tenantId, employeeId, managerId) {
+export async function assignEmployeeManager(tenantId, employeeId, managerId, actor = null) {
   if (managerId && employeeId === managerId) {
     const err = new Error('An employee cannot be their own reporting manager.');
     err.status = 400;
@@ -607,6 +607,21 @@ export async function assignEmployeeManager(tenantId, employeeId, managerId) {
       data: { managerId: null },
       select: { id: true, name: true, managerId: true, role: true },
     });
+    if (actor?.id) {
+      await prisma.profileAuditLog.create({
+        data: {
+          tenantId,
+          employeeId,
+          sectionKey: 'current_employment',
+          action: 'MANAGER_ASSIGNED',
+          actorId: actor.id,
+          actorName: actor.name || actor.email || 'Admin',
+          actorRole: String(actor.role || 'ADMIN').toUpperCase(),
+          previousData: { managerId: employee.managerId || null },
+          newData: { managerId: null },
+        },
+      });
+    }
     return {
       success: true,
       message: `${employee.name} is now set as a top-level reporting node (no manager assigned).`,
@@ -666,6 +681,22 @@ export async function assignEmployeeManager(tenantId, employeeId, managerId) {
       },
     },
   });
+
+  if (actor?.id) {
+    await prisma.profileAuditLog.create({
+      data: {
+        tenantId,
+        employeeId,
+        sectionKey: 'current_employment',
+        action: 'MANAGER_ASSIGNED',
+        actorId: actor.id,
+        actorName: actor.name || actor.email || 'Admin',
+        actorRole: String(actor.role || 'ADMIN').toUpperCase(),
+        previousData: { managerId: employee.managerId || null },
+        newData: { managerId, managerName: targetManager.name },
+      },
+    });
+  }
 
   return {
     success: true,

@@ -103,7 +103,7 @@ export async function updateManagerAssignment(req, res, next) {
     }
 
     const { employeeId, managerId } = parsed.data;
-    const result = await assignEmployeeManager(tenantId, employeeId, managerId);
+    const result = await assignEmployeeManager(tenantId, employeeId, managerId, req.user);
     return res.json(result);
   } catch (err) {
     if (err.status) {

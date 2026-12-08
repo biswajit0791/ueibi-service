@@ -66,11 +66,13 @@ export const VALID_TASK_STATUSES = ['PENDING', 'IN_PROGRESS', 'COMPLETED', 'REJE
 export function resolveOnboardingActorScopes(user) {
   const role = String(user?.role || '').toUpperCase();
   const dept = String(user?.department || '').trim().toLowerCase();
+  const isTenantMember = !['PLATFORM_OWNER', 'PLATFORM_SALES'].includes(role);
+  const isPrivilegedRole = ['SUPER_ADMIN', 'CMD', 'ADMIN', 'HR', 'MANAGER'].includes(role);
 
   const isSuperAdmin = role === 'SUPER_ADMIN' || role === 'CMD';
-  const isHr = role === 'HR' || /\bhr\b|human\s*resource|people\s*ops/.test(dept);
-  const isItDept = /\bit\b|information\s*tech|tech\s*ops|infrastructure|helpdesk/.test(dept);
-  const isAdminDept = role === 'ADMIN' || /\badmin\b|facilit|workplace|office\s*ops/.test(dept);
+  const isHr = role === 'HR' || (isPrivilegedRole && /\bhr\b|human\s*resource|people\s*ops/.test(dept));
+  const isItDept = isTenantMember && /\bit\b|information\s*tech|tech\s*ops|infrastructure|helpdesk/.test(dept);
+  const isAdminDept = role === 'ADMIN' || (isTenantMember && /\badmin\b|facilit|workplace|office\s*ops/.test(dept));
 
   const allowedTaskDepartments = new Set();
   if (isSuperAdmin) {
@@ -116,12 +118,11 @@ export function canUserUpdateTask(user, onboarding, task) {
 
   const ownsDepartment = scopes.allowedTaskDepartments.includes(task.ownerDepartment);
   const canUpdateStatus =
-    scopes.isSuperAdmin ||
     (isSelf && task.ownerDepartment === 'EMPLOYEE') ||
-    (!isSelf && ownsDepartment && task.ownerDepartment !== 'EMPLOYEE');
+    (!isSelf && (scopes.isSuperAdmin || (ownsDepartment && task.ownerDepartment !== 'EMPLOYEE')));
 
   const canUpdateSelfRemarks = isSelf;
-  const canUpdateTeamRemarks = scopes.isSuperAdmin || (!isSelf && ownsDepartment && task.ownerDepartment !== 'EMPLOYEE');
+  const canUpdateTeamRemarks = !isSelf && (scopes.isSuperAdmin || (ownsDepartment && task.ownerDepartment !== 'EMPLOYEE'));
 
   return { canUpdateStatus, canUpdateSelfRemarks, canUpdateTeamRemarks };
 }
@@ -129,16 +130,27 @@ export function canUserUpdateTask(user, onboarding, task) {
 /**
  * Summarizes live employee profile completeness to help guide the "Complete Employee Profile" task.
  */
-export function computeOnboardingProfileChecklist(emp) {
+export function computeOnboardingProfileChecklist(emp, sectionStates = [], pendingRequests = []) {
   if (!emp) return { percent: 0, completedCount: 0, totalCount: 0, items: [] };
+  const merged = { ...emp };
+  const bankMerged = { ...(emp.bankDetails || {}) };
+  for (const r of pendingRequests || []) {
+    if (r.status !== 'PENDING' || !r.newValues || typeof r.newValues !== 'object') continue;
+    if (r.section === 'bank_details') {
+      Object.assign(bankMerged, r.newValues);
+    } else {
+      Object.assign(merged, r.newValues);
+    }
+  }
+  const secMap = new Map((sectionStates || []).map((s) => [s.sectionKey, s.status]));
   const items = [
-    { key: 'phone', label: 'Mobile Number', done: Boolean(emp.phone) },
-    { key: 'personalEmail', label: 'Personal Email', done: Boolean(emp.personalEmail) },
-    { key: 'dob', label: 'Date of Birth', done: Boolean(emp.dob) },
-    { key: 'address', label: 'Present Address', done: Boolean(emp.presentAddressLine1 && emp.presentCity) },
-    { key: 'emergency', label: 'Emergency Contact', done: Boolean(emp.emergencyContactName && emp.emergencyContactPhone) },
-    { key: 'ids', label: 'PAN / Aadhaar', done: Boolean(emp.pan || emp.aadhaar) },
-    { key: 'bank', label: 'Bank Details', done: Boolean(emp.bankDetails?.bankName && emp.bankDetails?.accountNumber) },
+    { key: 'phone', label: 'Mobile Number', done: Boolean(merged.phone || secMap.get('contact_details') === 'PENDING_APPROVAL') },
+    { key: 'personalEmail', label: 'Personal Email', done: Boolean(merged.personalEmail || secMap.get('contact_details') === 'PENDING_APPROVAL') },
+    { key: 'dob', label: 'Date of Birth', done: Boolean(merged.dob || secMap.get('basic_info') === 'PENDING_APPROVAL') },
+    { key: 'address', label: 'Present Address', done: Boolean((merged.presentAddressLine1 && merged.presentCity) || secMap.get('addresses') === 'PENDING_APPROVAL') },
+    { key: 'emergency', label: 'Emergency Contact', done: Boolean((merged.emergencyContactName && merged.emergencyContactPhone) || secMap.get('emergency_contact') === 'PENDING_APPROVAL') },
+    { key: 'ids', label: 'PAN / Aadhaar', done: Boolean(merged.pan || merged.aadhaar || secMap.get('identification_ids') === 'PENDING_APPROVAL') },
+    { key: 'bank', label: 'Bank Details', done: Boolean((bankMerged.bankName && bankMerged.accountNumber) || secMap.get('bank_details') === 'PENDING_APPROVAL') },
   ];
   const completedCount = items.filter((i) => i.done).length;
   const totalCount = items.length;

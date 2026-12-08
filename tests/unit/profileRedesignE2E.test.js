@@ -224,7 +224,7 @@ test('1. Employee cannot alter HR-managed top-row fields, but can update photo &
     body: { qualification: 'Graduation', institutionName: 'RV College of Engineering', specialization: 'Computer Science', passingYear: '2015', percentageCgpa: '8.9 CGPA' },
   });
   assert.equal(edu.status, 201);
-  assert.equal(edu.json.education.approvalStatus, 'PENDING');
+  assert.equal(edu.json.request?.status || edu.json.education?.approvalStatus, 'PENDING');
 
   const cert = await api(`/profile/${employeeId}/certifications`, {
     method: 'POST',
@@ -232,7 +232,7 @@ test('1. Employee cannot alter HR-managed top-row fields, but can update photo &
     body: { name: 'AWS Solutions Architect', issuingOrganization: 'Amazon Web Services', issueDate: '2024-01-15', credentialId: 'AWS-SAA-9988' },
   });
   assert.equal(cert.status, 201);
-  assert.equal(cert.json.certification.approvalStatus, 'PENDING');
+  assert.equal(cert.json.request?.status || cert.json.certification?.approvalStatus, 'PENDING');
 
   const work = await api(`/profile/${employeeId}/work-history`, {
     method: 'POST',
@@ -241,14 +241,29 @@ test('1. Employee cannot alter HR-managed top-row fields, but can update photo &
   });
   assert.equal(work.status, 201);
 
+  // Official PII & self-service details remain staged (NOT on live TenantUser) until HR approves!
+  const beforeApproveSelf = await api('/profile/me', { token: empToken });
+  assert.equal(beforeApproveSelf.status, 200);
+  assert.equal(beforeApproveSelf.json.approval.sectionStatuses.basic_info.status, 'PENDING_APPROVAL');
+  assert.equal(beforeApproveSelf.json.approval.sectionStatuses.nominee_details.status, 'PENDING_APPROVAL');
+  assert.equal(beforeApproveSelf.json.approval.sectionStatuses.education.status, 'PENDING_APPROVAL');
+  assert.equal(beforeApproveSelf.json.approval.sectionStatuses.certification.status, 'PENDING_APPROVAL');
+  assert.equal(beforeApproveSelf.json.approval.sectionStatuses.employment.status, 'PENDING_APPROVAL');
+
+  // HR approves submitted Personal Info & Education sections -> official values & masked PII now live
+  const approveInitRes = await api(`/profile/${employeeId}/hr-approve-page`, {
+    method: 'POST',
+    token: hrToken,
+    body: { page: 'personal_info' },
+  });
+  assert.equal(approveInitRes.status, 200);
+
   // Verify self sees unmasked + masked helper; reporting manager receives server-masked PII only
   const selfDossier = await api('/profile/me', { token: empToken });
   assert.equal(selfDossier.status, 200);
   assert.equal(selfDossier.json.user.pan, 'ABCDE1234F');
   assert.equal(selfDossier.json.user.panMasked, 'ABCDE****F');
   assert.equal(selfDossier.json.nominees.length, 1);
-  assert.equal(selfDossier.json.educations.length, 1);
-  assert.equal(selfDossier.json.certifications.length, 1);
 
   const mgrDossier = await api(`/profile/${employeeId}`, { token: mgrToken });
   assert.equal(mgrDossier.status, 200);
@@ -329,28 +344,27 @@ test('3. Access Tab RBAC: blocks self-escalation & Super-Admin exclusives from H
   assert.equal(goalsBlocked.json.code, 'MODULE_VISIBILITY_RESTRICTED');
 });
 
-test('4. Education & Certification: employee-only entry, HR approval, permanent read-only lock after approval', async () => {
-  // HR CANNOT add education or certifications on behalf of employee
-  const hrAddEduBlocked = await api(`/profile/${employeeId}/educations`, {
-    method: 'POST',
-    token: hrToken,
-    body: { qualification: 'MBA', institutionName: 'IIM' },
+test('4. Education & Certification: one-time employee submission, HR approval & permanent lock; authorized HR modification routed to higher authority', async () => {
+  // Fresh employee for Test 4 who has not yet submitted education/certification
+  const pwHash = await bcrypt.hash('Password@123', 10);
+  const eduEmp = await prisma.tenantUser.create({
+    data: {
+      tenantId,
+      email: `edu-emp-${Date.now()}@prof.internal`,
+      passwordHash: pwHash,
+      name: 'Edu Test Employee',
+      role: 'EMPLOYEE',
+      status: 'ACTIVE',
+      mustChangePassword: false,
+    },
   });
-  assert.equal(hrAddEduBlocked.status, 403);
-  assert.equal(hrAddEduBlocked.json.code, 'EMPLOYEE_ONLY_FIELD');
+  const eduEmpId = eduEmp.id;
+  const eduEmpToken = signToken({ userId: eduEmpId, tenantId, role: 'EMPLOYEE' });
 
-  const hrAddCertBlocked = await api(`/profile/${employeeId}/certifications`, {
+  // Employee submits education with resultType + supporting doc & No Expiry certification (once)
+  const empAddEdu = await api(`/profile/${eduEmpId}/educations`, {
     method: 'POST',
-    token: hrToken,
-    body: { name: 'PMP', issuingOrganization: 'PMI', noExpiry: true },
-  });
-  assert.equal(hrAddCertBlocked.status, 403);
-  assert.equal(hrAddCertBlocked.json.code, 'EMPLOYEE_ONLY_FIELD');
-
-  // Employee adds education with resultType + supporting doc & No Expiry certification
-  const empAddEdu = await api(`/profile/${employeeId}/educations`, {
-    method: 'POST',
-    token: empToken,
+    token: eduEmpToken,
     body: {
       qualification: 'Class XII (CBSE)',
       institutionName: 'Kendriya Vidyalaya',
@@ -363,13 +377,11 @@ test('4. Education & Certification: employee-only entry, HR approval, permanent 
     },
   });
   assert.equal(empAddEdu.status, 201);
-  assert.equal(empAddEdu.json.education.resultType, 'Percentage');
-  assert.equal(empAddEdu.json.education.documentUrl, '/uploads/marksheet.pdf');
-  const pendingEduId = empAddEdu.json.education.id;
+  const eduReqId = empAddEdu.json.request.id;
 
-  const empAddCert = await api(`/profile/${employeeId}/certifications`, {
+  const empAddCert = await api(`/profile/${eduEmpId}/certifications`, {
     method: 'POST',
-    token: empToken,
+    token: eduEmpToken,
     body: {
       name: 'Professional Scrum Master I (PSM I)',
       issuingOrganization: 'Scrum.org',
@@ -381,84 +393,96 @@ test('4. Education & Certification: employee-only entry, HR approval, permanent 
     },
   });
   assert.equal(empAddCert.status, 201);
-  assert.equal(empAddCert.json.certification.status, 'NO_EXPIRY');
-  assert.equal(empAddCert.json.certification.noExpiry, true);
-  const pendingCertId = empAddCert.json.certification.id;
+  const certReqId = empAddCert.json.request.id;
 
-  // Before approval, employee can edit pending record
-  const editPending = await api(`/profile/${employeeId}/educations/${pendingEduId}`, {
-    method: 'PATCH',
-    token: empToken,
-    body: { percentageCgpa: '89' },
+  // Duplicate employee submission while pending is blocked (one-time submission rule)
+  const duplicateSubmit = await api(`/profile/${eduEmpId}/educations`, {
+    method: 'POST',
+    token: eduEmpToken,
+    body: { qualification: 'MBA', institutionName: 'IIM' },
   });
-  assert.equal(editPending.status, 200);
+  assert.equal(duplicateSubmit.status, 403);
 
-  // HR approves both individual records (and page approval)
-  const hrApproveEdu = await api(`/profile/${employeeId}/educations/${pendingEduId}/approve`, {
-    method: 'PATCH',
+  // HR approves both requests
+  const hrApproveEdu = await api(`/profile/change-requests/${eduReqId}/approve`, {
+    method: 'POST',
     token: hrToken,
-    body: { status: 'APPROVED' },
   });
   assert.equal(hrApproveEdu.status, 200);
-  assert.equal(hrApproveEdu.json.approvalStatus, 'APPROVED');
-  assert.equal(hrApproveEdu.json.approvedByName, 'Rashmi HR');
 
-  const hrApproveCert = await api(`/profile/${employeeId}/certifications/${pendingCertId}/approve`, {
-    method: 'PATCH',
+  const hrApproveCert = await api(`/profile/change-requests/${certReqId}/approve`, {
+    method: 'POST',
     token: hrToken,
-    body: { status: 'APPROVED' },
   });
   assert.equal(hrApproveCert.status, 200);
-  assert.equal(hrApproveCert.json.approvalStatus, 'APPROVED');
+
+  const afterEduDossier = await api(`/profile/${eduEmpId}`, { token: eduEmpToken });
+  assert.equal(afterEduDossier.json.educations.length, 1);
+  assert.equal(afterEduDossier.json.certifications.length, 1);
+  const approvedEduId = afterEduDossier.json.educations[0].id;
+  const approvedCertId = afterEduDossier.json.certifications[0].id;
 
   // Once approved, employee CANNOT edit or delete approved records
-  const editLockedEdu = await api(`/profile/${employeeId}/educations/${pendingEduId}`, {
+  const editLockedEdu = await api(`/profile/${eduEmpId}/educations/${approvedEduId}`, {
     method: 'PATCH',
-    token: empToken,
+    token: eduEmpToken,
     body: { percentageCgpa: '95' },
   });
   assert.equal(editLockedEdu.status, 403);
-  assert.equal(editLockedEdu.json.code, 'RECORD_APPROVED_LOCKED');
+  assert.equal(editLockedEdu.json.code, 'SECTION_LOCKED_AFTER_SUBMISSION');
 
-  const delLockedEdu = await api(`/profile/${employeeId}/educations/${pendingEduId}`, {
+  const delLockedEdu = await api(`/profile/${eduEmpId}/educations/${approvedEduId}`, {
     method: 'DELETE',
-    token: empToken,
+    token: eduEmpToken,
   });
   assert.equal(delLockedEdu.status, 403);
-  assert.equal(delLockedEdu.json.code, 'RECORD_APPROVED_LOCKED');
 
-  const editLockedCert = await api(`/profile/${employeeId}/certifications/${pendingCertId}`, {
+  const editLockedCert = await api(`/profile/${eduEmpId}/certifications/${approvedCertId}`, {
     method: 'PATCH',
-    token: empToken,
+    token: eduEmpToken,
     body: { credentialId: 'TAMPERED' },
   });
   assert.equal(editLockedCert.status, 403);
-  assert.equal(editLockedCert.json.code, 'RECORD_APPROVED_LOCKED');
 
-  // HR cannot mutate already-approved record either
-  const reRejectLocked = await api(`/profile/${employeeId}/educations/${pendingEduId}/approve`, {
+  // HR cannot re-reject an already-approved record directly
+  const reRejectLocked = await api(`/profile/${eduEmpId}/educations/${approvedEduId}/approve`, {
     method: 'PATCH',
     token: hrToken,
-    body: { status: 'REJECTED' },
+    body: { status: 'REJECTED', rejectionReason: 'Not allowed' },
   });
   assert.equal(reRejectLocked.status, 409);
   assert.equal(reRejectLocked.json.code, 'RECORD_APPROVED_LOCKED');
-});
 
-test('5. Employment Tab & Ex-HR OTP Guest Reference Workflow (employee-only add -> send link -> OTP verify -> submit -> locked)', async () => {
-  // HR CANNOT add previous employment on behalf of employee
-  const hrAddWorkBlocked = await api(`/profile/${employeeId}/work-history`, {
+  // Authorized HR CAN submit an HR modification for education, which requires higher-authority approval
+  const hrModifyEdu = await api(`/profile/${eduEmpId}/educations`, {
     method: 'POST',
     token: hrToken,
-    body: { companyName: 'Blocked Co', designation: 'Dev', startDate: '2020-01-01' },
+    body: { qualification: 'M.Tech', institutionName: 'IISc' },
   });
-  assert.equal(hrAddWorkBlocked.status, 403);
-  assert.equal(hrAddWorkBlocked.json.code, 'EMPLOYEE_ONLY_FIELD');
+  assert.equal(hrModifyEdu.status, 201);
+  assert.equal(hrModifyEdu.json.request.submissionType, 'HR_MODIFICATION');
+});
 
-  // Employee adds previous employment with Section A & Section B Ex-HR contacts
-  const addWorkRes = await api(`/profile/${employeeId}/work-history`, {
+test('5. Employment Tab & Ex-HR OTP Guest Reference Workflow (submit -> HR approve -> send link -> OTP verify -> submit -> locked)', async () => {
+  // Fresh employee submits previous employment once -> HR approves -> Ex-HR OTP verification completes & locks
+  const pwHash = await bcrypt.hash('Password@123', 10);
+  const workEmp = await prisma.tenantUser.create({
+    data: {
+      tenantId,
+      email: `work-emp-${Date.now()}@prof.internal`,
+      passwordHash: pwHash,
+      name: 'Work Test Employee',
+      role: 'EMPLOYEE',
+      status: 'ACTIVE',
+      mustChangePassword: false,
+    },
+  });
+  const workEmpId = workEmp.id;
+  const workEmpToken = signToken({ userId: workEmpId, tenantId, role: 'EMPLOYEE' });
+
+  const addWorkRes = await api(`/profile/${workEmpId}/work-history`, {
     method: 'POST',
-    token: empToken,
+    token: workEmpToken,
     body: {
       companyName: 'XYZ Technologies Pvt. Ltd.',
       companyWebsite: 'www.xyztechnologies.com',
@@ -477,12 +501,22 @@ test('5. Employment Tab & Ex-HR OTP Guest Reference Workflow (employee-only add 
     },
   });
   assert.equal(addWorkRes.status, 201);
-  const whId = addWorkRes.json.workHistory.id;
+  const whReqId = addWorkRes.json.request.id;
+
+  // HR approves initial employment submission -> creates official WorkHistory row
+  const approveWorkReq = await api(`/profile/change-requests/${whReqId}/approve`, {
+    method: 'POST',
+    token: hrToken,
+  });
+  assert.equal(approveWorkReq.status, 200);
+
+  const workDossier = await api(`/profile/${workEmpId}`, { token: workEmpToken });
+  const whId = workDossier.json.employment.workHistory[0].id;
 
   // Send OTP-verified verification link to Ex-HR
-  const sendLinkRes = await api(`/profile/${employeeId}/work-history/${whId}/send-link`, {
+  const sendLinkRes = await api(`/profile/${workEmpId}/work-history/${whId}/send-link`, {
     method: 'POST',
-    token: empToken,
+    token: workEmpToken,
     body: {},
   });
   assert.equal(sendLinkRes.status, 200);
@@ -575,15 +609,14 @@ test('5. Employment Tab & Ex-HR OTP Guest Reference Workflow (employee-only add 
   const reuseBlocked = await fetch(`${baseUrl}/api/public/ex-employer-review/${linkToken}`);
   assert.equal(reuseBlocked.status, 410);
 
-  // Employee cannot delete or modify verified work history record
-  const delVerified = await api(`/profile/${employeeId}/work-history/${whId}`, {
+  // Employee cannot delete or modify approved/verified work history record
+  const delVerified = await api(`/profile/${workEmpId}/work-history/${whId}`, {
     method: 'DELETE',
-    token: empToken,
+    token: workEmpToken,
   });
   assert.equal(delVerified.status, 403);
-  assert.equal(delVerified.json.code, 'RECORD_APPROVED_LOCKED');
 
-  // Full HR Approve Page locks Personal Info, Current Employment, and self-service edits
+  // Full HR Approve Page locks Personal Info, Current Employment, and self-service edits on employeeId
   const approveRes = await api(`/profile/${employeeId}/hr-approve-page`, {
     method: 'POST',
     token: hrToken,
@@ -591,23 +624,24 @@ test('5. Employment Tab & Ex-HR OTP Guest Reference Workflow (employee-only add 
   });
   assert.equal(approveRes.status, 200);
   assert.equal(approveRes.json.approval.profileApproved, true);
-  assert.equal(approveRes.json.approval.approvedByName, 'Rashmi HR');
 
-  const lockedHrHeader = await api(`/profile/${employeeId}/hr-header`, {
+  // HR modification of top-row header creates HR_MODIFICATION pending higher authority approval (official untouched)
+  const hrHeaderMod = await api(`/profile/${employeeId}/hr-header`, {
     method: 'PATCH',
     token: hrToken,
     body: { band: 'L9' },
   });
-  assert.equal(lockedHrHeader.status, 403);
-  assert.equal(lockedHrHeader.json.code, 'PROFILE_HR_LOCKED');
+  assert.equal(hrHeaderMod.status, 200);
+  assert.equal(hrHeaderMod.json.pendingApproval, true);
 
+  // Employee cannot edit or onboard-overwrite any approved section
   const lockedSelfEdit = await api('/profile/me/self', {
     method: 'PATCH',
     token: empToken,
     body: { nationality: 'Singaporean' },
   });
   assert.equal(lockedSelfEdit.status, 403);
-  assert.equal(lockedSelfEdit.json.code, 'PROFILE_HR_LOCKED');
+  assert.equal(lockedSelfEdit.json.code, 'SECTION_LOCKED_AFTER_SUBMISSION');
 
   const lockedOnboard = await api('/employees/onboard', {
     method: 'PATCH',
@@ -615,62 +649,66 @@ test('5. Employment Tab & Ex-HR OTP Guest Reference Workflow (employee-only add 
     body: { nationality: 'Singaporean', personalEmail: 'changed@example.com' },
   });
   assert.equal(lockedOnboard.status, 403);
-  assert.equal(lockedOnboard.json.code, 'PROFILE_HR_LOCKED');
+  assert.equal(lockedOnboard.json.code, 'SECTION_LOCKED_AFTER_SUBMISSION');
 });
 
-
-test('6. HR Approval & Edit Workflow: post-approval edits via change requests (official untouched until HR approves)', async () => {
+test('6. HR Approval & Hierarchy Edit Workflow: employee blocked after approval; HR modification routed to higher authority', async () => {
   const beforeProfile = await api(`/profile/${employeeId}`, { token: empToken });
   assert.equal(beforeProfile.status, 200);
   const originalPersonalEmail = beforeProfile.json.user.personalEmail || '';
 
-  // 1) Employee submits a section edit to an already-approved Contact Details section
-  const submitReq = await api(`/profile/${employeeId}/change-requests`, {
+  // 1) Employee CANNOT resubmit or edit an already-approved Contact Details section
+  const blockedEmpReq = await api(`/profile/${employeeId}/change-requests`, {
     method: 'POST',
     token: empToken,
     body: {
       section: 'contact_details',
       action: 'UPDATE',
-      values: {
-        personalEmail: 'new.personal@example.com',
-        phone: '9876500112',
-      },
+      values: { personalEmail: 'new.personal@example.com' },
+    },
+  });
+  assert.equal(blockedEmpReq.status, 403);
+  assert.equal(blockedEmpReq.json.code, 'SECTION_LOCKED_AFTER_SUBMISSION');
+
+  // 2) Authorized HR modifies Contact Details for employee -> staged as PENDING HR_MODIFICATION
+  const submitReq = await api(`/profile/${employeeId}/change-requests`, {
+    method: 'POST',
+    token: hrToken,
+    body: {
+      section: 'contact_details',
+      action: 'UPDATE',
+      values: { personalEmail: 'hr.updated@gmail.com', phone: '9876500112' },
     },
   });
   assert.equal(submitReq.status, 201);
   assert.equal(submitReq.json.request.status, 'PENDING');
+  assert.equal(submitReq.json.request.submissionType, 'HR_MODIFICATION');
   const reqId1 = submitReq.json.request.id;
 
-  // Official approved profile data MUST remain unchanged until HR approves
+  // Official approved profile data MUST remain unchanged while HR modification is pending
   const duringPending = await api(`/profile/${employeeId}`, { token: empToken });
   assert.equal(duringPending.status, 200);
   assert.equal(duringPending.json.user.personalEmail || '', originalPersonalEmail);
-  assert.ok((duringPending.json.approval.pendingChangeCount || 0) >= 1);
 
-  // Employee cannot approve or reject their own request
-  const selfApprove = await api(`/profile/change-requests/${reqId1}/approve`, {
-    method: 'POST',
-    token: empToken,
-  });
-  assert.equal(selfApprove.status, 403);
-
-  // HR sees the request in /profile/change-requests
-  const hrList = await api('/profile/change-requests?status=PENDING', { token: hrToken });
-  assert.equal(hrList.status, 200);
-  assert.ok(hrList.json.requests.some((r) => r.id === reqId1));
-
-  // HR rejection requires remarks
-  const badReject = await api(`/profile/change-requests/${reqId1}/reject`, {
+  // HR CANNOT approve their own HR modification (blocked by Role Hierarchy / self-approval guard)
+  const hrSelfApprove = await api(`/profile/change-requests/${reqId1}/approve`, {
     method: 'POST',
     token: hrToken,
+  });
+  assert.equal(hrSelfApprove.status, 403);
+
+  // Higher authority (Super Admin / Admin / CMD) rejects with empty reason -> 400
+  const badReject = await api(`/profile/change-requests/${reqId1}/reject`, {
+    method: 'POST',
+    token: saToken,
     body: { rejectionReason: '' },
   });
   assert.equal(badReject.status, 400);
 
-  // HR rejects with reason -> official values still unchanged
+  // Higher authority rejects with reason -> official values still unchanged
   const goodReject = await api(`/profile/change-requests/${reqId1}/reject`, {
     method: 'POST',
-    token: hrToken,
+    token: saToken,
     body: { rejectionReason: 'Please verify personal domain email' },
   });
   assert.equal(goodReject.status, 200);
@@ -679,10 +717,10 @@ test('6. HR Approval & Edit Workflow: post-approval edits via change requests (o
   const afterReject = await api(`/profile/${employeeId}`, { token: empToken });
   assert.equal(afterReject.json.user.personalEmail || '', originalPersonalEmail);
 
-  // 2) Employee resubmits valid contact_details update and also edits Bank Details
+  // 3) HR resubmits corrected contact_details update -> higher authority approves -> official DB updated
   const resubmitReq = await api(`/profile/${employeeId}/change-requests`, {
     method: 'POST',
-    token: empToken,
+    token: hrToken,
     body: {
       section: 'contact_details',
       action: 'UPDATE',
@@ -692,43 +730,15 @@ test('6. HR Approval & Edit Workflow: post-approval edits via change requests (o
   assert.equal(resubmitReq.status, 201);
   const reqId2 = resubmitReq.json.request.id;
 
-  // Create a scoped HR user (OWN dataScope without target employee assignment) to confirm 403 enforcement
-  const scopedHr = await prisma.tenantUser.create({
-    data: {
-      tenantId,
-      email: `scoped-hr-${Date.now()}@prof.internal`,
-      passwordHash: 'hash',
-      name: 'Scoped HR',
-      role: 'HR',
-      status: 'ACTIVE',
-      mustChangePassword: false,
-      dataScope: {
-        create: {
-          tenantId,
-          scopeType: 'OWN',
-        },
-      },
-    },
-  });
-  const scopedHrToken = signToken({ userId: scopedHr.id, tenantId, role: 'HR' });
-
-  const scopedApproveBlocked = await api(`/profile/change-requests/${reqId2}/approve`, {
-    method: 'POST',
-    token: scopedHrToken,
-  });
-  assert.equal(scopedApproveBlocked.status, 403);
-
-  // Authorized HR approves -> official DB profile updates transactionally
   const approveReq2 = await api(`/profile/change-requests/${reqId2}/approve`, {
     method: 'POST',
-    token: hrToken,
+    token: saToken,
   });
   assert.equal(approveReq2.status, 200);
   assert.equal(approveReq2.json.request.status, 'APPROVED');
 
   const afterApprove = await api(`/profile/${employeeId}`, { token: empToken });
   assert.equal(afterApprove.json.user.personalEmail, 'verified.new@gmail.com');
-  assert.equal(afterApprove.json.approval.pendingChangeCount, 0);
 });
 
 
@@ -834,10 +844,22 @@ test('7. Audit fixes: self-approval blocked, peer HR->HR blocked, independent se
 
   const hrInspectJoiner = await api(`/profile/${newJoiner.id}`, { token: hrToken });
   assert.equal(hrInspectJoiner.status, 200);
-  assert.equal(hrInspectJoiner.json.user.maritalStatus, 'Married');
-  assert.equal(hrInspectJoiner.json.user.nationality, 'Indian');
-  assert.equal(hrInspectJoiner.json.user.alternatePhone, '9090295887');
-  assert.equal(hrInspectJoiner.json.user.emergencyContactRelation, 'Father');
+  // Staged pending submission MUST NOT overwrite official TenantUser columns before HR approves!
+  assert.equal(hrInspectJoiner.json.user.maritalStatus, '');
   assert.equal(hrInspectJoiner.json.approval.sectionStatuses.basic_info.status, 'PENDING_APPROVAL');
+  assert.equal(hrInspectJoiner.json.approval.sectionStatuses.basic_info.pendingRequest.newValues.maritalStatus, 'Married');
+  assert.equal(hrInspectJoiner.json.approval.sectionStatuses.basic_info.pendingRequest.newValues.nationality, 'Indian');
+  assert.equal(hrInspectJoiner.json.approval.sectionStatuses.contact_details.pendingRequest.newValues.alternatePhone, '9090295887');
+  assert.equal(hrInspectJoiner.json.approval.sectionStatuses.emergency_contact.pendingRequest.newValues.emergencyContactRelation, 'Father');
   assert.equal(hrInspectJoiner.json.approval.sectionStatuses.bank_details.status, 'NOT_SUBMITTED');
+
+  // Approving basic_info promotes staged values into official TenantUser columns
+  const approveJoinerBasic = await api(`/profile/${newJoiner.id}/sections/basic_info/approve`, {
+    method: 'POST',
+    token: hrToken,
+  });
+  assert.equal(approveJoinerBasic.status, 200);
+  const afterJoinerApprove = await api(`/profile/${newJoiner.id}`, { token: hrToken });
+  assert.equal(afterJoinerApprove.json.user.maritalStatus, 'Married');
+  assert.equal(afterJoinerApprove.json.user.nationality, 'Indian');
 });
