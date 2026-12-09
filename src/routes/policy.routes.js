@@ -33,7 +33,7 @@ import {
   restorePolicyVersion,
 } from '../controllers/policy.controller.js';
 import { requireAuth } from '../middleware/auth.js';
-import { requireTenant } from '../middleware/tenantScope.js';
+import { requireTenant, requireTenantForSelfService } from '../middleware/tenantScope.js';
 import { authorize } from '../middleware/rbac.js';
 import { checkModuleVisibility } from '../middleware/moduleVisibility.js';
 import { uploadRateLimiter } from '../middleware/rateLimit.js';
@@ -78,14 +78,21 @@ const policyUploadMiddleware = (req, res, next) => {
   });
 };
 
-router.use('/policies', requireAuth, requireTenant, checkModuleVisibility('policies'));
+const policyTenantGuard = (req, res, next) => {
+  const originalPath = req.originalUrl || '';
+  const isSelfServicePath = /\/policies\/my(?:\/|\?|$)/.test(originalPath)
+    || /\/policies\/[^/]+\/sign(?:\?|$)/.test(originalPath);
+  return (isSelfServicePath ? requireTenantForSelfService : requireTenant)(req, res, next);
+};
+
+router.use('/policies', requireAuth, policyTenantGuard, checkModuleVisibility('policies'));
 
 const hrRoles = ['SUPER_ADMIN', 'ADMIN', 'HR', 'LEADERSHIP', 'OWNER', 'CMD', 'DIRECTOR'];
 
 // ── Employee Personal Policy Actions ─────────────────────────────────────────
-router.get('/policies/my', requireAuth, requireTenant, getMyPolicies);
-router.get('/policies/my/:id', requireAuth, requireTenant, getMyPolicyById);
-router.post('/policies/:id/sign', requireAuth, requireTenant, signPolicy);
+router.get('/policies/my', requireAuth, requireTenantForSelfService, getMyPolicies);
+router.get('/policies/my/:id', requireAuth, requireTenantForSelfService, getMyPolicyById);
+router.post('/policies/:id/sign', requireAuth, requireTenantForSelfService, signPolicy);
 
 // ── HR Compliance, Messaging & Reporting Endpoints ──────────────────────────
 router.get('/policies/compliance/overview', requireAuth, requireTenant, authorize(...hrRoles), getComplianceOverview);
