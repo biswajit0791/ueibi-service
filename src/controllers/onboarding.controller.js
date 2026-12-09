@@ -3,6 +3,8 @@ import { canActorReviewTargetUser } from '../services/profileApproval.service.js
 import { emitToTenant } from '../lib/socket.js';
 import {
   VALID_TASK_STATUSES,
+  normalizeOnboardingTaskTemplate,
+  getOnboardingTaskTemplatesFromConfig,
   resolveOnboardingActorScopes,
   enrichOnboardingActorScopes,
   canUserUpdateTask,
@@ -14,6 +16,135 @@ import {
   resolveOnboardingDepartmentAssignments,
   resolveOnboardingTaskDepartments,
 } from '../services/onboarding.service.js';
+
+function templateKeyFromTitle(title, existing = []) {
+  const base = String(title || 'TASK').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '') || 'TASK';
+  let key = `CUSTOM_${base}`;
+  let n = 2;
+  const keys = new Set(existing.map((item) => item.taskKey));
+  while (keys.has(key)) key = `CUSTOM_${base}_${n++}`;
+  return key;
+}
+
+function validateTemplateInput(body, existing = [], currentKey = null) {
+  const title = String(body?.title ?? body?.name ?? '').trim();
+  if (!title) return { error: 'Task title is required.' };
+  if (title.length > 160) return { error: 'Task title must be 160 characters or fewer.' };
+  const taskType = String(body?.taskType || 'DEPARTMENT').toUpperCase();
+  if (!['EMPLOYEE', 'DEPARTMENT'].includes(taskType)) return { error: 'taskType must be EMPLOYEE or DEPARTMENT.' };
+  const taskKey = String(body?.taskKey || currentKey || templateKeyFromTitle(title, existing)).trim().toUpperCase();
+  if (!/^[A-Z][A-Z0-9_:-]{1,79}$/.test(taskKey)) return { error: 'Task key contains invalid characters.' };
+  if (existing.some((item) => item.taskKey === taskKey && item.taskKey !== currentKey)) return { error: 'A task with this key already exists.' };
+  const displayOrder = Number(body?.displayOrder ?? body?.sortOrder ?? 0);
+  if (!Number.isInteger(displayOrder) || displayOrder < 0 || displayOrder > 10000) return { error: 'displayOrder must be a whole number from 0 to 10000.' };
+  return { title, taskType, taskKey, displayOrder };
+}
+
+async function validateTemplateOwnership(tenantId, template, { requireStableDepartmentId = false } = {}) {
+  if (template.responsibleDepartmentId) {
+    const department = await prisma.department.findFirst({
+      where: { id: template.responsibleDepartmentId, tenantId, isActive: true },
+      select: { id: true, name: true },
+    });
+    if (!department) return { error: 'Responsible department is not active in this company.' };
+    template.responsibleDepartment = department.name;
+  }
+  if (template.responsibleUserId) {
+    const user = await prisma.tenantUser.findFirst({
+      where: { id: template.responsibleUserId, tenantId, isDeleted: false, status: { not: 'EXITED' } },
+      select: { id: true, name: true },
+    });
+    if (!user) return { error: 'Responsible user is not an active employee of this company.' };
+    template.responsibleUserName = user.name;
+  }
+  if (template.taskType === 'DEPARTMENT' && requireStableDepartmentId && !template.responsibleDepartmentId && !template.responsibleUserId) {
+    const requested = String(template.responsibleDepartment || '').trim();
+    const departments = await prisma.department.findMany({ where: { tenantId, isActive: true }, select: { id: true, name: true } });
+    const canonical = requested.toUpperCase() === 'HR_IT'
+      ? departments.find((department) => ['HR', 'IT'].includes(String(department.name || '').trim().toUpperCase()))
+      : departments.find((department) => String(department.name || '').trim().toLowerCase() === requested.toLowerCase());
+    if (!canonical) return { error: 'Select an active responsible department by ID.' };
+    template.responsibleDepartmentId = canonical.id;
+    template.responsibleDepartment = canonical.name;
+  }
+  if (template.taskType === 'DEPARTMENT' && !template.responsibleDepartmentId && !template.responsibleUserId && !template.responsibleDepartment) {
+    return { error: 'Select a responsible department or responsible user.' };
+  }
+  if (template.taskType === 'EMPLOYEE') {
+    template.responsibleDepartmentId = null;
+    template.responsibleDepartment = '';
+    template.responsibleUserId = null;
+    template.responsibleLabel = 'You';
+    template.ownerDepartment = 'EMPLOYEE';
+  }
+  return { template };
+}
+
+async function loadOnboardingTemplateConfig(tenantId) {
+  const settings = await prisma.tenantSettings.findUnique({ where: { tenantId }, select: { dashboardConfig: true } });
+  return getOnboardingTaskTemplatesFromConfig(settings?.dashboardConfig);
+}
+
+async function saveOnboardingTemplates(tenantId, templates, actor = null, action = 'DASHBOARD_CONFIG_UPDATE') {
+  const settings = await prisma.tenantSettings.findUnique({ where: { tenantId }, select: { dashboardConfig: true } });
+  const dashboardConfig = settings?.dashboardConfig && typeof settings.dashboardConfig === 'object'
+    ? settings.dashboardConfig
+    : {};
+  const normalized = templates.map((template, index) => {
+    const item = normalizeOnboardingTaskTemplate(template, index);
+    return {
+      taskKey: item.taskKey,
+      title: item.title,
+      description: item.description,
+      taskType: item.taskType,
+      responsibleDepartmentId: item.responsibleDepartmentId,
+      responsibleDepartment: item.responsibleDepartment,
+      responsibleUserId: item.responsibleUserId,
+      responsibleLabel: item.responsibleLabel,
+      ownerDepartment: item.ownerDepartment,
+      displayOrder: item.displayOrder,
+      sortOrder: item.displayOrder,
+      mandatory: item.mandatory,
+      isMandatory: item.mandatory,
+      active: item.active,
+      metadata: item.metadata || {},
+    };
+  });
+  await prisma.tenantSettings.upsert({
+    where: { tenantId },
+    create: { tenantId, dashboardConfig: { ...dashboardConfig, onboardingTasks: normalized } },
+    update: { dashboardConfig: { ...dashboardConfig, onboardingTasks: normalized } },
+  });
+  if (actor?.id) {
+    await prisma.permissionAuditLog.create({
+      data: {
+        tenantId,
+        actorId: actor.id,
+        actorRole: actor.role || 'HR',
+        action,
+        details: 'Onboarding task template configuration changed. Existing onboarding records were preserved.',
+        changes: { onboardingTasks: normalized.map((item) => ({ taskKey: item.taskKey, active: item.active, displayOrder: item.displayOrder, mandatory: item.mandatory })) },
+      },
+    });
+  }
+  return normalized;
+}
+
+function serializeTemplateList(templates, departments = [], users = []) {
+  const deptMap = new Map(departments.map((d) => [d.id, d]));
+  const userMap = new Map(users.map((u) => [u.id, u]));
+  return templates.map((template, index) => {
+    const normalized = normalizeOnboardingTaskTemplate(template, index);
+    const department = normalized.responsibleDepartmentId ? deptMap.get(normalized.responsibleDepartmentId) : null;
+    const user = normalized.responsibleUserId ? userMap.get(normalized.responsibleUserId) : null;
+    return {
+      ...normalized,
+      id: normalized.taskKey,
+      departmentName: department?.name || normalized.responsibleDepartment || null,
+      responsibleUserName: user?.name || null,
+    };
+  });
+}
 
 const SAFE_EMPLOYEE_SELECT = {
   id: true,
@@ -79,12 +210,17 @@ function serializeOnboardingRecord(record, actorUser, departmentAssignments = []
       assignedDepartmentAlternateHeadId: assignment?.alternateHeadId || null,
       assignedDepartmentAlternateHeadName: assignment?.alternateHeadName || null,
       assignedOwnerId: t.assignedToId || assignment?.headId || assignment?.alternateHeadId || null,
-      assignedOwnerName: t.assignedToName || assignment?.headName || assignment?.alternateHeadName || null,
+      assignedOwnerName: (t.metadata && typeof t.metadata === 'object' ? t.metadata.responsibleUserName : null)
+        || assignment?.headName || assignment?.alternateHeadName || null,
     };
   });
 
-  const totalTasksCount = tasks.length || record.totalTasksCount || 6;
-  const completedTasksCount = tasks.length
+  // `tasks` is included on every onboarding response. Keep a real zero for a
+  // tenant that intentionally deactivated all templates; the old `|| 6`
+  // fallback would make a dynamic checklist look like the legacy six-task one.
+  const hasTaskCollection = Array.isArray(record.tasks);
+  const totalTasksCount = hasTaskCollection ? tasks.length : (record.totalTasksCount ?? 6);
+  const completedTasksCount = hasTaskCollection
     ? tasks.filter((t) => t.status === 'COMPLETED').length
     : (record.completedTasksCount || 0);
   const progressPercent = totalTasksCount > 0 ? Math.round((completedTasksCount / totalTasksCount) * 100) : 0;
@@ -902,6 +1038,121 @@ export async function completeOnboarding(req, res, next) {
       message: `${onboarding.employee?.name} is now active in Employee Records.`,
       onboarding: serializeOnboardingRecord(freshRecord, req.user, await resolveOnboardingDepartmentAssignments(tenantId)),
     });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * Tenant onboarding task-template management. Templates live in the existing
+ * TenantSettings.dashboardConfig JSON so this feature is additive and does not
+ * require a migration. Generated OnboardingTask rows are never rewritten.
+ */
+export async function listOnboardingTaskTemplates(req, res, next) {
+  try {
+    const tenantId = req.tenantId;
+    const [{ templates, configured }, departments, users] = await Promise.all([
+      loadOnboardingTemplateConfig(tenantId),
+      prisma.department.findMany({ where: { tenantId, isActive: true }, orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }], select: { id: true, name: true, headId: true, alternateHeadId: true } }),
+      prisma.tenantUser.findMany({ where: { tenantId, isDeleted: false, status: { not: 'EXITED' } }, orderBy: { name: 'asc' }, select: { id: true, name: true, email: true, role: true, department: true, designation: true, status: true } }),
+    ]);
+    return res.json({
+      templates: serializeTemplateList(templates, departments, users),
+      configured,
+      departments,
+      users,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function createOnboardingTaskTemplate(req, res, next) {
+  try {
+    const tenantId = req.tenantId;
+    const current = await loadOnboardingTemplateConfig(tenantId);
+    const validation = validateTemplateInput(req.body, current.templates);
+    if (validation.error) return res.status(400).json({ error: validation.error });
+    const raw = {
+      ...req.body,
+      taskKey: validation.taskKey,
+      title: validation.title,
+      taskType: validation.taskType,
+      displayOrder: validation.displayOrder,
+      active: req.body?.active !== false,
+      mandatory: req.body?.mandatory !== false,
+      ownerDepartment: req.body?.ownerDepartment || req.body?.responsibleDepartment || (validation.taskType === 'EMPLOYEE' ? 'EMPLOYEE' : 'DEPARTMENT'),
+    };
+    const template = normalizeOnboardingTaskTemplate(raw, current.templates.length);
+    const owned = await validateTemplateOwnership(tenantId, template, { requireStableDepartmentId: true });
+    if (owned.error) return res.status(400).json({ error: owned.error });
+    const templates = await saveOnboardingTemplates(tenantId, [...current.templates, owned.template], req.user);
+    const departments = await prisma.department.findMany({ where: { tenantId, isActive: true }, select: { id: true, name: true } });
+    const users = await prisma.tenantUser.findMany({ where: { tenantId, isDeleted: false, status: { not: 'EXITED' } }, select: { id: true, name: true } });
+    return res.status(201).json({ message: 'Onboarding task template created.', template: serializeTemplateList([owned.template], departments, users)[0], templates: serializeTemplateList(templates, departments, users) });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function updateOnboardingTaskTemplate(req, res, next) {
+  try {
+    const tenantId = req.tenantId;
+    const current = await loadOnboardingTemplateConfig(tenantId);
+    const key = String(req.params.taskKey || '').trim().toUpperCase();
+    const existing = current.templates.find((item) => item.taskKey === key);
+    if (!existing) return res.status(404).json({ error: 'Onboarding task template not found.' });
+    const merged = { ...existing, ...req.body, taskKey: key, title: req.body?.title ?? existing.title, taskType: req.body?.taskType ?? existing.taskType, displayOrder: req.body?.displayOrder ?? existing.displayOrder, active: req.body?.active ?? existing.active, mandatory: req.body?.mandatory ?? existing.mandatory };
+    const validation = validateTemplateInput(merged, current.templates, key);
+    if (validation.error) return res.status(400).json({ error: validation.error });
+    const template = normalizeOnboardingTaskTemplate({ ...merged, ...validation }, current.templates.findIndex((item) => item.taskKey === key));
+    const owned = await validateTemplateOwnership(tenantId, template, {
+      requireStableDepartmentId: ['responsibleDepartmentId', 'departmentId', 'responsibleDepartment'].some((field) => Object.prototype.hasOwnProperty.call(req.body || {}, field)),
+    });
+    if (owned.error) return res.status(400).json({ error: owned.error });
+    const nextTemplates = current.templates.map((item) => item.taskKey === key ? owned.template : item);
+    const templates = await saveOnboardingTemplates(tenantId, nextTemplates, req.user);
+    const departments = await prisma.department.findMany({ where: { tenantId, isActive: true }, select: { id: true, name: true } });
+    const users = await prisma.tenantUser.findMany({ where: { tenantId, isDeleted: false, status: { not: 'EXITED' } }, select: { id: true, name: true } });
+    return res.json({ message: 'Onboarding task template updated.', template: serializeTemplateList([owned.template], departments, users)[0], templates: serializeTemplateList(templates, departments, users) });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function reorderOnboardingTaskTemplates(req, res, next) {
+  try {
+    const tenantId = req.tenantId;
+    const current = await loadOnboardingTemplateConfig(tenantId);
+    const order = Array.isArray(req.body?.order) ? req.body.order.map((key) => String(key).trim().toUpperCase()) : [];
+    const currentKeys = current.templates.map((item) => item.taskKey);
+    if (order.length !== currentKeys.length || new Set(order).size !== order.length || order.some((key) => !currentKeys.includes(key))) {
+      return res.status(400).json({ error: 'order must contain every task template exactly once.' });
+    }
+    const byKey = new Map(current.templates.map((item) => [item.taskKey, item]));
+    const templates = await saveOnboardingTemplates(tenantId, order.map((key, index) => ({ ...byKey.get(key), displayOrder: index + 1, sortOrder: index + 1 })), req.user);
+    return res.json({ message: 'Onboarding task order updated.', templates });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function deleteOnboardingTaskTemplate(req, res, next) {
+  try {
+    const tenantId = req.tenantId;
+    const key = String(req.params.taskKey || '').trim().toUpperCase();
+    const current = await loadOnboardingTemplateConfig(tenantId);
+    if (!current.templates.some((item) => item.taskKey === key)) return res.status(404).json({ error: 'Onboarding task template not found.' });
+    const dependencyCount = await prisma.onboardingTask.count({ where: { tenantId, taskKey: key } });
+    if (dependencyCount > 0) {
+      return res.status(409).json({
+        error: `This task is referenced by ${dependencyCount} existing onboarding record(s). Deactivate it instead of deleting it to preserve history.`,
+        code: 'ONBOARDING_TEMPLATE_IN_USE',
+        dependencyCount,
+      });
+    }
+    const templates = await saveOnboardingTemplates(tenantId, current.templates.filter((item) => item.taskKey !== key), req.user);
+    return res.json({ message: 'Onboarding task template deleted.', templates });
   } catch (err) {
     next(err);
   }
