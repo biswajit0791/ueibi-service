@@ -1,0 +1,559 @@
+{
+  "targetDomain": "shraddhaauromira.com",
+  "timestamp": "2026-12-08T14:14:30.629Z",
+  "tenant": {
+    "id": "cmx7m7qiq0028uuwk2e1u2jtl",
+    "companyName": "sradhauromira",
+    "domainName": "shraddhaauromira.com",
+    "subdomain": null,
+    "tenantCode": "sradhauromira-9684",
+    "licenseLimit": 47,
+    "creditBalance": "12252.34",
+    "logoUrl": null,
+    "city": "Bhubaneswar",
+    "cityId": "cm9bfd8c4ffa12e6cf9aae89e",
+    "bdmName": "Platform Owner",
+    "salesRepId": null,
+    "gstAddress": "At- chandaka,Post-Chandaka,Dist-khordha",
+    "isPlatform": false,
+    "status": "ACTIVE",
+    "planEndsAt": "2028-02-03T13:53:20.057Z",
+    "suspendedAt": null,
+    "suspendedReason": null,
+    "createdAt": "2026-12-03T13:53:22.945Z",
+    "updatedAt": "2026-12-04T08:37:38.952Z",
+    "registrationId": "cmx7m6ubt000iuuwky95hfr0g",
+    "registration": {
+      "id": "cmx7m6ubt000iuuwky95hfr0g",
+      "companyName": "sradhauromira",
+      "companyType": "Private Limited",
+      "organizationStructureId": "cmwaqlyb10000uudohpmul5v0",
+      "domainName": "shraddhaauromira.com",
+      "subdomain": null,
+      "tenantCode": "sradhauromira-9684",
+      "fullName": "Ashish parida",
+      "designationId": "cmworhikx0000uurchh3dgmh1",
+      "designation": "Chairman & Managing Director",
+      "email": "chandra@shraddhaauromira.com",
+      "passwordHash": "$2b$10$AGn77fY/Pvqs1FbzgHI5lOMmLWE6opuKYoIy577yboQWlg/7ERKZi",
+      "logoUrl": null,
+      "financeEmail": null,
+      "financeName": null,
+      "financeNotRequired": true,
+      "hrEmail": null,
+      "hrName": null,
+      "hrNotRequired": true,
+      "additionalLicenses": 14,
+      "acceptedTermsAt": "2026-12-03T13:52:41.223Z",
+      "gstEnabled": true,
+      "gstin": null,
+      "gstAddress": "At- chandaka,Post-Chandaka,Dist-khordha",
+      "city": "Bhubaneswar",
+      "cityId": "cm9bfd8c4ffa12e6cf9aae89e",
+      "bdmName": "Platform Owner",
+      "salesRepId": null,
+      "licenseQuantity": 15,
+      "unitPrice": "4999",
+      "couponId": "cmx7m24qu000buuwkadv0iavy",
+      "discountAmount": "7498.5",
+      "subtotalAmount": "74985",
+      "gstRate": "0.18",
+      "gstAmount": "12147.57",
+      "totalAmount": "79634.07",
+      "paymentMethod": "ONLINE",
+      "paymentReference": "order_U7b52vMHhPsNOc",
+      "chequeNumber": null,
+      "chequeDate": null,
+      "chequeBankName": null,
+      "chequeProofUrl": null,
+      "transactionId": "pay_U7b5OOxDZ7hjv3",
+      "financeApprovedAt": "2026-12-03T13:53:19.436Z",
+      "razorpayOrderId": "order_U7b52vMHhPsNOc",
+      "razorpayPaymentId": "pay_U7b5OOxDZ7hjv3",
+      "razorpaySignature": "94b00d44a90ca876001a509faa31ce13f04f06e11f412f657fb0add1e5cd2a8e",
+      "paymentVerifiedAt": "2026-12-03T13:53:19.436Z",
+      "activatedAt": "2026-12-03T13:53:22.844Z",
+      "paidDurationMonths": 12,
+      "freeDurationMonths": 2,
+      "totalDurationMonths": 14,
+      "subscriptionStartsAt": "2026-12-03T13:52:40.701Z",
+      "subscriptionEndsAt": "2028-02-03T13:52:40.701Z",
+      "promotionId": null,
+      "promoCode": "OFFER-EAE15799",
+      "promotionName": "BDM Offer Promo (+2 Months)",
+      "status": "ACTIVE",
+      "paymentStatus": "COMPLETED",
+      "createdAt": "2026-12-03T13:52:41.225Z",
+      "updatedAt": "2026-12-03T13:53:22.846Z"
+    }
+  },
+  "registration": {
+    "id": "cmx7m6ubt000iuuwky95hfr0g",
+    "companyName": "sradhauromira",
+    "companyType": "Private Limited",
+    "organizationStructureId": "cmwaqlyb10000uudohpmul5v0",
+    "domainName": "shraddhaauromira.com",
+    "subdomain": null,
+    "tenantCode": "sradhauromira-9684",
+    "fullName": "Ashish parida",
+    "designationId": "cmworhikx0000uurchh3dgmh1",
+    "designation": "Chairman & Managing Director",
+    "email": "chandra@shraddhaauromira.com",
+    "passwordHash": "$2b$10$AGn77fY/Pvqs1FbzgHI5lOMmLWE6opuKYoIy577yboQWlg/7ERKZi",
+    "logoUrl": null,
+    "financeEmail": null,
+    "financeName": null,
+    "financeNotRequired": true,
+    "hrEmail": null,
+    "hrName": null,
+    "hrNotRequired": true,
+    "additionalLicenses": 14,
+    "acceptedTermsAt": "2026-12-03T13:52:41.223Z",
+    "gstEnabled": true,
+    "gstin": null,
+    "gstAddress": "At- chandaka,Post-Chandaka,Dist-khordha",
+    "city": "Bhubaneswar",
+    "cityId": "cm9bfd8c4ffa12e6cf9aae89e",
+    "bdmName": "Platform Owner",
+    "salesRepId": null,
+    "licenseQuantity": 15,
+    "unitPrice": "4999",
+    "couponId": "cmx7m24qu000buuwkadv0iavy",
+    "discountAmount": "7498.5",
+    "subtotalAmount": "74985",
+    "gstRate": "0.18",
+    "gstAmount": "12147.57",
+    "totalAmount": "79634.07",
+    "paymentMethod": "ONLINE",
+    "paymentReference": "order_U7b52vMHhPsNOc",
+    "chequeNumber": null,
+    "chequeDate": null,
+    "chequeBankName": null,
+    "chequeProofUrl": null,
+    "transactionId": "pay_U7b5OOxDZ7hjv3",
+    "financeApprovedAt": "2026-12-03T13:53:19.436Z",
+    "razorpayOrderId": "order_U7b52vMHhPsNOc",
+    "razorpayPaymentId": "pay_U7b5OOxDZ7hjv3",
+    "razorpaySignature": "94b00d44a90ca876001a509faa31ce13f04f06e11f412f657fb0add1e5cd2a8e",
+    "paymentVerifiedAt": "2026-12-03T13:53:19.436Z",
+    "activatedAt": "2026-12-03T13:53:22.844Z",
+    "paidDurationMonths": 12,
+    "freeDurationMonths": 2,
+    "totalDurationMonths": 14,
+    "subscriptionStartsAt": "2026-12-03T13:52:40.701Z",
+    "subscriptionEndsAt": "2028-02-03T13:52:40.701Z",
+    "promotionId": null,
+    "promoCode": "OFFER-EAE15799",
+    "promotionName": "BDM Offer Promo (+2 Months)",
+    "status": "ACTIVE",
+    "paymentStatus": "COMPLETED",
+    "createdAt": "2026-12-03T13:52:41.225Z",
+    "updatedAt": "2026-12-03T13:53:22.846Z"
+  },
+  "users": [
+    {
+      "id": "cmx7m7rdx002iuuwkpe2l2yrw",
+      "email": "chandra@shraddhaauromira.com",
+      "name": "Ashish parida",
+      "role": "SUPER_ADMIN",
+      "tenantId": "cmx7m7qiq0028uuwk2e1u2jtl"
+    },
+    {
+      "id": "cmxed3zew00lrl4c5u81w14ct",
+      "email": "biswajit@shraddhaauromira.com",
+      "name": "Biswajit Swain",
+      "role": "EMPLOYEE",
+      "tenantId": "cmx7m7qiq0028uuwk2e1u2jtl"
+    },
+    {
+      "id": "cmxczx0lq000buu1geawajrqp",
+      "email": "pravas@shraddhaauromira.com",
+      "name": "Pravas Ranjan Mohanty",
+      "role": "EMPLOYEE",
+      "tenantId": "cmx7m7qiq0028uuwk2e1u2jtl"
+    },
+    {
+      "id": "cmx7n3gax0007uurgfgff75r9",
+      "email": "pratik@shraddhaauromira.com",
+      "name": "Pratik parida",
+      "role": "EMPLOYEE",
+      "tenantId": "cmx7m7qiq0028uuwk2e1u2jtl"
+    },
+    {
+      "id": "cmx8pzua8000huucw7y6yzvsy",
+      "email": "nihar@shraddhaauromira.com",
+      "name": "Nihar Rout",
+      "role": "HR",
+      "tenantId": "cmx7m7qiq0028uuwk2e1u2jtl"
+    },
+    {
+      "id": "cmx8ptbm30007uucwil75e5n5",
+      "email": "rajesh@shraddhaauromira.com",
+      "name": "Rajesh Behari",
+      "role": "FINANCE",
+      "tenantId": "cmx7m7qiq0028uuwk2e1u2jtl"
+    }
+  ],
+  "identifiedReport": [
+    {
+      "table": "tasks",
+      "count": 0,
+      "description": "Tasks"
+    },
+    {
+      "table": "task_dependencies",
+      "count": 0,
+      "description": "Task dependencies"
+    },
+    {
+      "table": "dependency_audit_logs",
+      "count": 0,
+      "description": "Dependency audit logs"
+    },
+    {
+      "table": "task_milestones",
+      "count": 0,
+      "description": "Task milestones"
+    },
+    {
+      "table": "task_milestone_audits",
+      "count": 0,
+      "description": "Milestone audit logs"
+    },
+    {
+      "table": "task_audit_logs",
+      "count": 0,
+      "description": "Task audit logs"
+    },
+    {
+      "table": "task_comments",
+      "count": 0,
+      "description": "Task comments"
+    },
+    {
+      "table": "task_assignees",
+      "count": 0,
+      "description": "Task assignees"
+    },
+    {
+      "table": "sub_tasks",
+      "count": 0,
+      "description": "Sub tasks"
+    },
+    {
+      "table": "sub_task_audit_logs",
+      "count": 0,
+      "description": "Subtask audit logs"
+    },
+    {
+      "table": "goals",
+      "count": 0,
+      "description": "Goals"
+    },
+    {
+      "table": "goal_assignments",
+      "count": 0,
+      "description": "Goal assignments"
+    },
+    {
+      "table": "goal_audit_logs",
+      "count": 0,
+      "description": "Goal audit logs"
+    },
+    {
+      "table": "goal_comments",
+      "count": 0,
+      "description": "Goal comments"
+    },
+    {
+      "table": "policies",
+      "count": 0,
+      "description": "Policies"
+    },
+    {
+      "table": "policy_versions",
+      "count": 0,
+      "description": "Policy versions"
+    },
+    {
+      "table": "policy_assignments",
+      "count": 0,
+      "description": "Policy assignments"
+    },
+    {
+      "table": "policy_acceptances",
+      "count": 0,
+      "description": "Policy acceptances"
+    },
+    {
+      "table": "policy_audit_logs",
+      "count": 0,
+      "description": "Policy audit logs"
+    },
+    {
+      "table": "leave_requests",
+      "count": 0,
+      "description": "Leave requests"
+    },
+    {
+      "table": "leave_balances",
+      "count": 18,
+      "description": "Leave balances"
+    },
+    {
+      "table": "leave_types",
+      "count": 3,
+      "description": "Leave types"
+    },
+    {
+      "table": "leave_audit_logs",
+      "count": 0,
+      "description": "Leave audit logs"
+    },
+    {
+      "table": "leave_balance_adjustments",
+      "count": 0,
+      "description": "Leave adjustments"
+    },
+    {
+      "table": "wfh_policies",
+      "count": 1,
+      "description": "WFH policies"
+    },
+    {
+      "table": "wfh_balances",
+      "count": 6,
+      "description": "WFH balances"
+    },
+    {
+      "table": "appraisal_cycles",
+      "count": 1,
+      "description": "Appraisal cycles"
+    },
+    {
+      "table": "appraisal_parameters",
+      "count": 5,
+      "description": "Appraisal parameters"
+    },
+    {
+      "table": "performance_reviews",
+      "count": 0,
+      "description": "Performance reviews"
+    },
+    {
+      "table": "peer_nominations",
+      "count": 0,
+      "description": "Peer nominations"
+    },
+    {
+      "table": "peer_feedbacks",
+      "count": 0,
+      "description": "Peer feedbacks"
+    },
+    {
+      "table": "departments",
+      "count": 11,
+      "description": "Departments"
+    },
+    {
+      "table": "subscriptions",
+      "count": 1,
+      "description": "Subscriptions"
+    },
+    {
+      "table": "invoices",
+      "count": 4,
+      "description": "Invoices"
+    },
+    {
+      "table": "payments",
+      "count": 3,
+      "description": "Payments"
+    },
+    {
+      "table": "refunds",
+      "count": 0,
+      "description": "Refunds"
+    },
+    {
+      "table": "coupon_redemptions",
+      "count": 1,
+      "description": "Coupon redemptions"
+    },
+    {
+      "table": "wallet_transactions",
+      "count": 6,
+      "description": "Wallet transactions"
+    },
+    {
+      "table": "cxo_messages",
+      "count": 0,
+      "description": "CXO messages"
+    },
+    {
+      "table": "cxo_message_replies",
+      "count": 0,
+      "description": "CXO replies"
+    },
+    {
+      "table": "disputes",
+      "count": 0,
+      "description": "Disputes"
+    },
+    {
+      "table": "dispute_messages",
+      "count": 0,
+      "description": "Dispute messages"
+    },
+    {
+      "table": "dispute_subjects",
+      "count": 0,
+      "description": "Dispute subjects"
+    },
+    {
+      "table": "hub_events",
+      "count": 0,
+      "description": "Hub events"
+    },
+    {
+      "table": "gallery_posts",
+      "count": 0,
+      "description": "Gallery posts"
+    },
+    {
+      "table": "gallery_comments",
+      "count": 0,
+      "description": "Gallery comments"
+    },
+    {
+      "table": "gallery_likes",
+      "count": 0,
+      "description": "Gallery likes"
+    },
+    {
+      "table": "document_templates",
+      "count": 0,
+      "description": "Document templates"
+    },
+    {
+      "table": "generated_documents",
+      "count": 0,
+      "description": "Generated documents"
+    },
+    {
+      "table": "document_tokens",
+      "count": 0,
+      "description": "Document tokens"
+    },
+    {
+      "table": "tenant_settings",
+      "count": 1,
+      "description": "Tenant settings"
+    },
+    {
+      "table": "blood_groups",
+      "count": 8,
+      "description": "Blood groups"
+    },
+    {
+      "table": "goal_options",
+      "count": 10,
+      "description": "Goal options"
+    },
+    {
+      "table": "user_capabilities",
+      "count": 0,
+      "description": "User capabilities"
+    },
+    {
+      "table": "capability_audit_logs",
+      "count": 0,
+      "description": "Capability audit logs"
+    },
+    {
+      "table": "permission_audit_logs",
+      "count": 0,
+      "description": "Permission audit logs"
+    },
+    {
+      "table": "bank_details",
+      "count": 1,
+      "description": "User bank details"
+    },
+    {
+      "table": "work_histories",
+      "count": 1,
+      "description": "Work histories"
+    },
+    {
+      "table": "employee_educations",
+      "count": 2,
+      "description": "Educations"
+    },
+    {
+      "table": "exit_details",
+      "count": 1,
+      "description": "Exit details"
+    },
+    {
+      "table": "exit_clearances",
+      "count": 0,
+      "description": "Exit clearances"
+    },
+    {
+      "table": "password_reset_tokens",
+      "count": 10,
+      "description": "Password reset tokens"
+    },
+    {
+      "table": "notifications",
+      "count": 0,
+      "description": "Notifications"
+    },
+    {
+      "table": "messages",
+      "count": 0,
+      "description": "Direct chat messages"
+    },
+    {
+      "table": "followers",
+      "count": 0,
+      "description": "Followers"
+    },
+    {
+      "table": "tenant_users",
+      "count": 6,
+      "description": "Tenant User accounts"
+    },
+    {
+      "table": "tenants",
+      "count": 1,
+      "description": "Tenant root record"
+    },
+    {
+      "table": "registration_action_tokens",
+      "count": 1,
+      "description": "Registration tokens"
+    },
+    {
+      "table": "registration_verifications",
+      "count": 0,
+      "description": "Registration verifications"
+    },
+    {
+      "table": "notification_logs",
+      "count": 23,
+      "description": "Notification dispatch logs"
+    },
+    {
+      "table": "company_registrations",
+      "count": 1,
+      "description": "Company registration record"
+    },
+    {
+      "table": "email_verifications",
+      "count": 2,
+      "description": "OTP & Email verification challenges"
+    }
+  ]
+}

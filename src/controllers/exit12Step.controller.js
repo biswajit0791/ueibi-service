@@ -560,6 +560,76 @@ export async function initiate12StepExit(req, res, next) {
   }
 }
 
+// POST /api/exit/:exitId/unplanned-approval
+// Approve or reject an unplanned exit without adding a separate workflow.
+export async function decideUnplannedExit(req, res, next) {
+  try {
+    const { exitId } = req.params;
+    const decision = String(req.body?.decision || '').toUpperCase();
+    const reason = String(req.body?.reason || '').trim();
+    if (!['APPROVED', 'REJECTED'].includes(decision)) {
+      return res.status(400).json({ error: 'decision must be APPROVED or REJECTED' });
+    }
+    if (decision === 'REJECTED' && !reason) {
+      return res.status(400).json({ error: 'A reason is required when rejecting an unplanned exit' });
+    }
+
+    const exit = await prisma.exitDetails.findFirst({
+      where: { id: exitId, tenantId: req.tenantId },
+      include: { user: { select: { id: true, name: true, managerId: true } }, tasks: true },
+    });
+    if (!exit) return res.status(404).json({ error: 'Exit record not found' });
+    if (exit.exitType !== 'UNPLANNED') return res.status(409).json({ error: 'Only unplanned exits require this decision' });
+    if (exit.unplannedApprovalStatus !== 'PENDING') {
+      return res.status(409).json({ error: `Unplanned exit is already ${exit.unplannedApprovalStatus || 'DECIDED'}` });
+    }
+    const role = String(req.user.role || '').toUpperCase();
+    if (!['SUPER_ADMIN', 'ADMIN', 'CMD', 'HR'].includes(role)) {
+      return res.status(403).json({ error: 'Only HR or authorized leadership can decide an unplanned exit' });
+    }
+
+    const now = new Date();
+    const updated = await prisma.$transaction(async (tx) => {
+      await lockOpenExit(tx, exit);
+      const row = await tx.exitDetails.update({
+        where: { id: exitId },
+        data: {
+          unplannedApprovalStatus: decision,
+          unplannedApprovedById: req.user.id,
+          unplannedApprovedByName: req.user.name || req.user.email,
+          unplannedApprovedAt: now,
+          ...(decision === 'REJECTED' ? { feedbackRemarks: reason } : {}),
+        },
+        include: FULL_EXIT_INCLUDE,
+      });
+      await logExitTaskAuditTx(tx, {
+        tenantId: req.tenantId,
+        exitId,
+        action: decision === 'APPROVED' ? 'APPROVED' : 'REJECTED',
+        actor: req.user,
+        newValue: { unplannedApprovalStatus: decision, approvedAt: now.toISOString() },
+        remarks: reason || `Unplanned exit ${decision.toLowerCase()}`,
+      });
+      return row;
+    });
+
+    await notifyExitParticipants({
+      tenantId: req.tenantId,
+      exitId,
+      recipientIds: [exit.userId, exit.user?.managerId, ...exit.tasks.map((t) => t.assignedOwnerId)],
+      senderId: req.user.id,
+      type: `UNPLANNED_EXIT_${decision}`,
+      title: `Unplanned exit ${decision.toLowerCase()}`,
+      body: `The unplanned exit has been ${decision.toLowerCase()} by ${req.user.name || req.user.email}.${reason ? ` Reason: ${reason}` : ''}`,
+      event: 'exit_clearance_updated',
+      payload: { exitId, decision },
+    });
+    res.json({ message: `Unplanned exit ${decision.toLowerCase()}`, exit: visibleExit(updated, req.user) });
+  } catch (err) {
+    next(err);
+  }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // PATCH /api/exit/:exitId/tasks/:taskId
 // ─────────────────────────────────────────────────────────────────────────────

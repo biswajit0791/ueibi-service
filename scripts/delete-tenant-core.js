@@ -395,7 +395,6 @@ export async function runTenantDeletion({ dryRun = true, confirmed = false }) {
         await safeDelete(tx, 'user_capabilities', `"tenantId" = '${tenantId}'`);
         await safeDelete(tx, 'capability_audit_logs', `"tenantId" = '${tenantId}'`);
         await safeDelete(tx, 'permission_audit_logs', `"tenantId" = '${tenantId}'`);
-        await safeDelete(tx, 'departments', `"tenantId" = '${tenantId}'`);
       }
 
       // 10. User-level child records
@@ -414,6 +413,9 @@ export async function runTenantDeletion({ dryRun = true, confirmed = false }) {
       // 11. Delete Tenant Users
       if (tenantId) {
         await tx.tenantUser.deleteMany({ where: { tenantId } });
+        // Department membership is protected by a tenant-scoped FK. Remove
+        // users first, then delete their departments.
+        await safeDelete(tx, 'departments', `"tenantId" = '${tenantId}'`);
       }
       await tx.tenantUser.deleteMany({
         where: { email: { endsWith: `@${TARGET_DOMAIN}`, mode: 'insensitive' } },
