@@ -53,6 +53,12 @@ function presentSettings(settings, tenant) {
 // it to validate watcher emails regardless of who's adding them.
 export async function getSettings(req, res, next) {
   try {
+    // Platform operators manage the SaaS platform, not a tenant's Company
+    // Settings. Keep tenant configuration isolated even on the read endpoint.
+    const callerRole = String(req.user?.role || '').toUpperCase();
+    if (callerRole === 'PLATFORM_OWNER' || callerRole === 'PLATFORM_SALES') {
+      return res.status(403).json({ error: 'Platform operators do not have tenant Company Settings access.' });
+    }
     const tenantId = req.tenantId;
     const [tenant, settings] = await Promise.all([
       prisma.tenant.findUnique({ where: { id: tenantId }, select: { domainName: true, logoUrl: true } }),
