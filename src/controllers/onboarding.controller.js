@@ -4,12 +4,15 @@ import { emitToTenant } from '../lib/socket.js';
 import {
   VALID_TASK_STATUSES,
   resolveOnboardingActorScopes,
+  enrichOnboardingActorScopes,
   canUserUpdateTask,
   computeOnboardingProfileChecklist,
   ensureEmployeeOnboardingTx,
   recomputeOnboardingMetricsTx,
   notifyOnboardingParticipants,
   findDepartmentRecipients,
+  resolveOnboardingDepartmentAssignments,
+  resolveOnboardingTaskDepartments,
 } from '../services/onboarding.service.js';
 
 const SAFE_EMPLOYEE_SELECT = {
@@ -41,7 +44,7 @@ const SAFE_EMPLOYEE_SELECT = {
   },
 };
 
-function serializeOnboardingRecord(record, actorUser) {
+function serializeOnboardingRecord(record, actorUser, departmentAssignments = []) {
   if (!record) return null;
   const emp = record.employee || null;
   const profileChecklist = computeOnboardingProfileChecklist(emp);
@@ -64,10 +67,19 @@ function serializeOnboardingRecord(record, actorUser) {
     : null;
 
   const tasks = (record.tasks || []).map((t) => {
-    const perms = canUserUpdateTask(actorUser, record, t);
+    const perms = canUserUpdateTask(actorUser, record, t, departmentAssignments);
+    const assignment = resolveOnboardingTaskDepartments(t, departmentAssignments)[0] || null;
     return {
       ...t,
       permissions: perms,
+      assignedDepartmentId: assignment?.departmentId || null,
+      assignedDepartmentName: assignment?.departmentName || null,
+      assignedDepartmentHeadId: assignment?.headId || null,
+      assignedDepartmentHeadName: assignment?.headName || null,
+      assignedDepartmentAlternateHeadId: assignment?.alternateHeadId || null,
+      assignedDepartmentAlternateHeadName: assignment?.alternateHeadName || null,
+      assignedOwnerId: t.assignedToId || assignment?.headId || assignment?.alternateHeadId || null,
+      assignedOwnerName: t.assignedToName || assignment?.headName || assignment?.alternateHeadName || null,
     };
   });
 
@@ -109,7 +121,12 @@ export async function getMyOnboarding(req, res, next) {
   try {
     const tenantId = req.tenantId;
     const userId = req.user.id;
-    const viewerScopes = resolveOnboardingActorScopes(req.user);
+    const departmentAssignments = await resolveOnboardingDepartmentAssignments(tenantId);
+    const viewerScopes = enrichOnboardingActorScopes(
+      resolveOnboardingActorScopes(req.user),
+      req.user,
+      departmentAssignments,
+    );
 
     const userRow = await prisma.tenantUser.findFirst({
       where: { id: userId, tenantId, isDeleted: false },
@@ -155,7 +172,7 @@ export async function getMyOnboarding(req, res, next) {
     ]);
 
     res.json({
-      onboarding: serializeOnboardingRecord(onboarding, req.user),
+      onboarding: serializeOnboardingRecord(onboarding, req.user, departmentAssignments),
       alreadyCompleted: userRow.onboardingStatus === 'COMPLETED' && (!onboarding || onboarding.overallStatus === 'COMPLETED'),
       profileChecklist: computeOnboardingProfileChecklist(userRow, sectionStates, pendingRequests),
       viewerScopes,
@@ -172,7 +189,12 @@ export async function getMyOnboarding(req, res, next) {
 export async function listOnboardings(req, res, next) {
   try {
     const tenantId = req.tenantId;
-    const viewerScopes = resolveOnboardingActorScopes(req.user);
+    const departmentAssignments = await resolveOnboardingDepartmentAssignments(tenantId);
+    const viewerScopes = enrichOnboardingActorScopes(
+      resolveOnboardingActorScopes(req.user),
+      req.user,
+      departmentAssignments,
+    );
     if (!viewerScopes.canManageTracker) {
       return res.status(403).json({ error: 'Only authorized HR, IT, Admin, or executive reviewers can access the Onboarding Tracker.' });
     }
@@ -274,7 +296,7 @@ export async function listOnboardings(req, res, next) {
       });
     }
 
-    const serialized = filtered.map((r) => serializeOnboardingRecord(r, req.user));
+    const serialized = filtered.map((r) => serializeOnboardingRecord(r, req.user, departmentAssignments));
 
     // Sort dynamically
     const dir = sortDir === 'asc' ? 1 : -1;
@@ -311,7 +333,12 @@ export async function getOnboardingDetail(req, res, next) {
   try {
     const tenantId = req.tenantId;
     const rawId = req.params.id;
-    const viewerScopes = resolveOnboardingActorScopes(req.user);
+    const departmentAssignments = await resolveOnboardingDepartmentAssignments(tenantId);
+    const viewerScopes = enrichOnboardingActorScopes(
+      resolveOnboardingActorScopes(req.user),
+      req.user,
+      departmentAssignments,
+    );
 
     const record = await prisma.employeeOnboarding.findFirst({
       where: {
@@ -335,7 +362,7 @@ export async function getOnboardingDetail(req, res, next) {
     }
 
     res.json({
-      onboarding: serializeOnboardingRecord(record, req.user),
+      onboarding: serializeOnboardingRecord(record, req.user, departmentAssignments),
       viewerScopes,
     });
   } catch (err) {
@@ -352,6 +379,7 @@ export async function updateOnboardingTask(req, res, next) {
     const tenantId = req.tenantId;
     const { onboardingId, taskId } = req.params;
     const { status, selfRemarks, teamRemarks } = req.body || {};
+    const departmentAssignments = await resolveOnboardingDepartmentAssignments(tenantId);
 
     const onboarding = await prisma.employeeOnboarding.findFirst({
       where: { id: onboardingId, tenantId },
@@ -369,7 +397,7 @@ export async function updateOnboardingTask(req, res, next) {
       return res.status(404).json({ error: 'Onboarding task not found.' });
     }
 
-    const perm = canUserUpdateTask(req.user, onboarding, task);
+    const perm = canUserUpdateTask(req.user, onboarding, task, departmentAssignments);
     const hasStatusChange = status !== undefined && status !== task.status;
     const hasSelfRemarksChange = selfRemarks !== undefined;
     const hasTeamRemarksChange = teamRemarks !== undefined;
@@ -416,7 +444,7 @@ export async function updateOnboardingTask(req, res, next) {
     }
     if (Object.keys(updateData).length === 0) {
       return res.status(200).json({
-        onboarding: serializeOnboardingRecord(onboarding, req.user),
+        onboarding: serializeOnboardingRecord(onboarding, req.user, departmentAssignments),
       });
     }
 
@@ -549,7 +577,7 @@ export async function updateOnboardingTask(req, res, next) {
 
     res.json({
       message: 'Onboarding task updated.',
-      onboarding: serializeOnboardingRecord(freshRecord, req.user),
+      onboarding: serializeOnboardingRecord(freshRecord, req.user, departmentAssignments),
       becameCompleted,
     });
   } catch (err) {
@@ -816,7 +844,7 @@ export async function signOffOnboardingPolicies(req, res, next) {
 
     res.json({
       message: 'Onboarding policies signed off successfully.',
-      onboarding: serializeOnboardingRecord(freshRecord, req.user),
+      onboarding: serializeOnboardingRecord(freshRecord, req.user, await resolveOnboardingDepartmentAssignments(tenantId)),
     });
   } catch (err) {
     next(err);
@@ -872,7 +900,7 @@ export async function completeOnboarding(req, res, next) {
 
     res.json({
       message: `${onboarding.employee?.name} is now active in Employee Records.`,
-      onboarding: serializeOnboardingRecord(freshRecord, req.user),
+      onboarding: serializeOnboardingRecord(freshRecord, req.user, await resolveOnboardingDepartmentAssignments(tenantId)),
     });
   } catch (err) {
     next(err);
