@@ -142,6 +142,15 @@ export function anonymizeNominationsForRecipient(nominations = [], options = {})
     return {
       id: n.id,
       name: `Anonymous Reviewer ${reviewerNumber}`,
+      // The person shown in nomination history is the colleague the recipient
+      // selected. This is distinct from revealing who authored the feedback;
+      // feedback payloads remain anonymized below.
+      nominee: n.reviewer ? {
+        name: n.reviewer.name || 'Colleague',
+        department: n.reviewer.department || null,
+        designation: n.reviewer.designation || null,
+        profilePhoto: n.reviewer.profilePhoto || null,
+      } : null,
       status: n.status,
       statusLabel: isSubmitted ? 'Submitted' : isRejected ? 'Declined' : 'Pending',
       summary: isSubmitted ? 'Feedback submitted' : isRejected ? 'Nomination declined' : 'Feedback pending',
