@@ -60,6 +60,90 @@ export const ONBOARDING_TASKS_TEMPLATE = [
 
 export const VALID_TASK_STATUSES = ['PENDING', 'IN_PROGRESS', 'COMPLETED', 'REJECTED'];
 
+function normalizeDepartmentName(value) {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function departmentTaskKey(name) {
+  const normalized = normalizeDepartmentName(name);
+  if (!normalized) return null;
+  if (/\b(hr|human resource|human resources|people ops|people operations)\b/.test(normalized)) return 'HR';
+  if (/\b(it|information technology|technology|tech ops|infrastructure|helpdesk)\b/.test(normalized)) return 'IT';
+  if (/\b(admin|administration|facilit(y|ies)|workplace|office ops)\b/.test(normalized)) return 'ADMIN';
+  return null;
+}
+
+/**
+ * Resolves department heads from Department Master Data. This is deliberately
+ * tenant-scoped and uses stable department IDs/head IDs; names are only a
+ * compatibility fallback for legacy onboarding tasks that pre-date metadata.
+ */
+export async function resolveOnboardingDepartmentAssignments(tenantId) {
+  if (!tenantId) return [];
+  const departments = await prisma.department.findMany({
+    where: { tenantId, isActive: true },
+    select: { id: true, name: true, headId: true, alternateHeadId: true },
+  });
+  const headIds = Array.from(new Set(departments.flatMap((d) => [d.headId, d.alternateHeadId]).filter(Boolean)));
+  const heads = headIds.length
+    ? await prisma.tenantUser.findMany({
+        where: { tenantId, id: { in: headIds }, isDeleted: false, status: { not: 'EXITED' } },
+        select: { id: true, name: true, role: true, departmentId: true, department: true },
+      })
+    : [];
+  const headById = new Map(heads.map((head) => [head.id, head]));
+  return departments.map((department) => ({
+    departmentId: department.id,
+    departmentName: department.name,
+    taskKey: departmentTaskKey(department.name) || department.name,
+    headId: headById.has(department.headId) ? department.headId : null,
+    headName: headById.get(department.headId)?.name || null,
+    alternateHeadId: headById.has(department.alternateHeadId) ? department.alternateHeadId : null,
+    alternateHeadName: headById.get(department.alternateHeadId)?.name || null,
+  }));
+}
+
+function taskDepartmentAssignment(task, assignments = []) {
+  const metadataDepartmentId = task?.metadata && typeof task.metadata === 'object' ? task.metadata.departmentId : null;
+  if (metadataDepartmentId) {
+    const byId = assignments.find((assignment) => assignment.departmentId === metadataDepartmentId);
+    if (byId) return byId;
+  }
+  const owner = normalizeDepartmentName(task?.ownerDepartment);
+  return assignments.find((assignment) => {
+    const name = normalizeDepartmentName(assignment.departmentName);
+    return (assignment.taskKey && assignment.taskKey === task?.ownerDepartment)
+      || name === owner
+      || (task?.ownerDepartment === 'HR_IT' && ['HR', 'IT'].includes(assignment.taskKey));
+  }) || null;
+}
+
+export function resolveOnboardingTaskDepartments(task, assignments = []) {
+  if (!task || task.ownerDepartment === 'EMPLOYEE') return [];
+  if (task.metadata && typeof task.metadata === 'object' && task.metadata.departmentId) {
+    return assignments.filter((assignment) => assignment.departmentId === task.metadata.departmentId);
+  }
+  if (task.ownerDepartment === 'HR_IT') {
+    return assignments.filter((assignment) => ['HR', 'IT'].includes(assignment.taskKey));
+  }
+  return assignments.filter((assignment) => (
+    assignment.taskKey === task.ownerDepartment
+      || normalizeDepartmentName(assignment.departmentName) === normalizeDepartmentName(task.ownerDepartment)
+  ));
+}
+
+function isDepartmentHeadForTask(user, task, assignments = []) {
+  const matching = assignments.filter((assignment) => {
+    const resolved = taskDepartmentAssignment(task, [assignment]);
+    return resolved?.departmentId === assignment.departmentId;
+  });
+  return matching.some((assignment) => [assignment.headId, assignment.alternateHeadId].includes(user?.id));
+}
+
 /**
  * Computes which onboarding departments and tracker scopes the actor owns.
  */
@@ -111,12 +195,13 @@ export function resolveOnboardingActorScopes(user) {
 /**
  * Checks whether an authenticated user belongs to an onboarding department scope or is the employee themselves.
  */
-export function canUserUpdateTask(user, onboarding, task) {
+export function canUserUpdateTask(user, onboarding, task, departmentAssignments = []) {
   if (!user || !onboarding || !task) return { canUpdateStatus: false, canUpdateSelfRemarks: false, canUpdateTeamRemarks: false };
   const isSelf = user.id === onboarding.employeeId;
   const scopes = resolveOnboardingActorScopes(user);
 
-  const ownsDepartment = scopes.allowedTaskDepartments.includes(task.ownerDepartment);
+  const ownsDepartment = scopes.allowedTaskDepartments.includes(task.ownerDepartment)
+    || isDepartmentHeadForTask(user, task, departmentAssignments);
   const canUpdateStatus =
     (isSelf && task.ownerDepartment === 'EMPLOYEE') ||
     (!isSelf && (scopes.isSuperAdmin || (ownsDepartment && task.ownerDepartment !== 'EMPLOYEE')));
@@ -125,6 +210,32 @@ export function canUserUpdateTask(user, onboarding, task) {
   const canUpdateTeamRemarks = !isSelf && (scopes.isSuperAdmin || (ownsDepartment && task.ownerDepartment !== 'EMPLOYEE'));
 
   return { canUpdateStatus, canUpdateSelfRemarks, canUpdateTeamRemarks };
+}
+
+export function enrichOnboardingActorScopes(scopes, user, departmentAssignments = []) {
+  const allowed = new Set(scopes?.allowedTaskDepartments || []);
+  const managedDepartmentIds = [];
+  const managedDepartments = [];
+  for (const assignment of departmentAssignments) {
+    if (![assignment.headId, assignment.alternateHeadId].includes(user?.id)) continue;
+    managedDepartmentIds.push(assignment.departmentId);
+    managedDepartments.push({
+      id: assignment.departmentId,
+      name: assignment.departmentName,
+      headId: assignment.headId,
+      headName: assignment.headName,
+      alternateHeadId: assignment.alternateHeadId,
+      alternateHeadName: assignment.alternateHeadName,
+    });
+    allowed.add(assignment.taskKey);
+  }
+  return {
+    ...scopes,
+    allowedTaskDepartments: Array.from(allowed),
+    managedDepartmentIds,
+    managedDepartments,
+    canManageTracker: Boolean(scopes?.canManageTracker || managedDepartments.length > 0),
+  };
 }
 
 /**
@@ -180,6 +291,10 @@ export async function ensureEmployeeOnboardingTx(tx, { tenantId, employeeId, joi
     ? settings.dashboardConfig.onboardingTasks
     : null;
   const template = customTasks && customTasks.length > 0 ? customTasks : ONBOARDING_TASKS_TEMPLATE;
+  const departmentRows = await tx.department.findMany({
+    where: { tenantId, isActive: true },
+    select: { id: true, name: true },
+  });
 
   const created = await tx.employeeOnboarding.create({
     data: {
@@ -198,6 +313,13 @@ export async function ensureEmployeeOnboardingTx(tx, { tenantId, employeeId, joi
           description: t.description || '',
           responsibleLabel: t.responsibleLabel,
           ownerDepartment: t.ownerDepartment,
+          metadata: {
+            ...(t.metadata && typeof t.metadata === 'object' ? t.metadata : {}),
+            departmentId: departmentRows.find((department) => (
+              departmentTaskKey(department.name) === t.ownerDepartment
+                || normalizeDepartmentName(department.name) === normalizeDepartmentName(t.ownerDepartment)
+            ))?.id || null,
+          },
           sortOrder: t.sortOrder ?? idx + 1,
           isMandatory: t.isMandatory !== false,
           status: 'PENDING',
@@ -367,16 +489,23 @@ export async function notifyOnboardingParticipants({
  * Resolves recipient user IDs inside a tenant matching target onboarding departments (HR, IT, ADMIN).
  */
 export async function findDepartmentRecipients(tenantId, departments = []) {
+  const assignments = await resolveOnboardingDepartmentAssignments(tenantId);
+  const targetSet = new Set(departments);
+  const configuredHeads = assignments
+    .filter((assignment) => targetSet.has(assignment.taskKey))
+    .flatMap((assignment) => [assignment.headId, assignment.alternateHeadId])
+    .filter(Boolean);
+
   const users = await prisma.tenantUser.findMany({
     where: { tenantId, isDeleted: false, status: { not: 'EXITED' } },
     select: { id: true, role: true, department: true },
   });
 
-  const targetSet = new Set(departments);
-  return users
+  const scopeRecipients = users
     .filter((u) => {
       const scopes = resolveOnboardingActorScopes(u);
       return scopes.allowedTaskDepartments.some((d) => targetSet.has(d));
     })
     .map((u) => u.id);
+  return Array.from(new Set([...configuredHeads, ...scopeRecipients]));
 }
