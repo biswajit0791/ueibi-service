@@ -1620,6 +1620,7 @@ export class PolicyService {
             pdfUrl: true,
             pdfOriginalName: true,
             publishedAt: true,
+            effectiveDate: true,
             dueDate: true,
           },
         },
@@ -1662,6 +1663,7 @@ export class PolicyService {
         pdfUrl: true,
         pdfOriginalName: true,
         publishedAt: true,
+        effectiveDate: true,
       },
     });
 
@@ -1721,6 +1723,7 @@ export class PolicyService {
       pdfUrl: a.policy.pdfUrl,
       pdfOriginalName: a.policy.pdfOriginalName,
       publishedAt: a.policy.publishedAt,
+      effectiveDate: a.policy.effectiveDate,
       assignedAt: a.assignedAt,
       dueAt: a.dueAt || a.policy.dueDate,
       status: a.status,
