@@ -10,6 +10,8 @@ export const ONBOARDING_TASKS_TEMPLATE = [
     ownerDepartment: 'EMPLOYEE',
     sortOrder: 1,
     isMandatory: true,
+    taskType: 'EMPLOYEE',
+    active: true,
   },
   {
     taskKey: 'DOCS_POLICY_SIGNOFF',
@@ -19,6 +21,8 @@ export const ONBOARDING_TASKS_TEMPLATE = [
     ownerDepartment: 'EMPLOYEE',
     sortOrder: 2,
     isMandatory: true,
+    taskType: 'EMPLOYEE',
+    active: true,
   },
   {
     taskKey: 'HR_VERIFICATION',
@@ -28,6 +32,9 @@ export const ONBOARDING_TASKS_TEMPLATE = [
     ownerDepartment: 'HR',
     sortOrder: 3,
     isMandatory: true,
+    taskType: 'DEPARTMENT',
+    responsibleDepartment: 'HR',
+    active: true,
   },
   {
     taskKey: 'SYSTEM_ACCESS',
@@ -37,6 +44,9 @@ export const ONBOARDING_TASKS_TEMPLATE = [
     ownerDepartment: 'HR_IT',
     sortOrder: 4,
     isMandatory: true,
+    taskType: 'DEPARTMENT',
+    responsibleDepartment: 'HR_IT',
+    active: true,
   },
   {
     taskKey: 'IT_SETUP',
@@ -46,6 +56,9 @@ export const ONBOARDING_TASKS_TEMPLATE = [
     ownerDepartment: 'IT',
     sortOrder: 5,
     isMandatory: true,
+    taskType: 'DEPARTMENT',
+    responsibleDepartment: 'IT',
+    active: true,
   },
   {
     taskKey: 'ADMIN_FACILITIES',
@@ -55,6 +68,9 @@ export const ONBOARDING_TASKS_TEMPLATE = [
     ownerDepartment: 'ADMIN',
     sortOrder: 6,
     isMandatory: true,
+    taskType: 'DEPARTMENT',
+    responsibleDepartment: 'ADMIN',
+    active: true,
   },
 ];
 
@@ -75,6 +91,90 @@ function departmentTaskKey(name) {
   if (/\b(it|information technology|technology|tech ops|infrastructure|helpdesk)\b/.test(normalized)) return 'IT';
   if (/\b(admin|administration|facilit(y|ies)|workplace|office ops)\b/.test(normalized)) return 'ADMIN';
   return null;
+}
+
+/**
+ * Normalises a tenant onboarding task template. The JSON configuration was
+ * introduced after the original six-task workflow, so this accepts both the
+ * old field names (sortOrder/isMandatory/ownerDepartment) and the new
+ * management fields (displayOrder/mandatory/taskType/responsibleDepartment).
+ */
+export function normalizeOnboardingTaskTemplate(raw, index = 0) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const fallbackKey = `CUSTOM_${String(source.title || source.name || `TASK_${index + 1}`)
+    .trim().toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '') || index + 1}`;
+  const taskKey = String(source.taskKey || source.id || fallbackKey).trim().toUpperCase();
+  const title = String(source.title || source.name || '').trim();
+  const taskType = String(source.taskType || (source.ownerDepartment === 'EMPLOYEE' ? 'EMPLOYEE' : 'DEPARTMENT')).toUpperCase() === 'EMPLOYEE'
+    ? 'EMPLOYEE'
+    : 'DEPARTMENT';
+  const responsibleDepartmentId = source.responsibleDepartmentId || source.departmentId || null;
+  const responsibleDepartment = String(
+    source.responsibleDepartment || source.department || (taskType === 'DEPARTMENT' ? source.ownerDepartment || '' : ''),
+  ).trim();
+  const ownerDepartment = taskType === 'EMPLOYEE'
+    ? 'EMPLOYEE'
+    : String(source.ownerDepartment || responsibleDepartment || 'DEPARTMENT').trim();
+  const displayOrder = Number.isFinite(Number(source.displayOrder ?? source.sortOrder))
+    ? Number(source.displayOrder ?? source.sortOrder)
+    : index + 1;
+  return {
+    taskKey,
+    title,
+    description: String(source.description || '').trim(),
+    taskType,
+    responsibleDepartmentId,
+    responsibleDepartment,
+    responsibleUserId: source.responsibleUserId || source.assignedToId || null,
+    responsibleLabel: String(source.responsibleLabel || (taskType === 'EMPLOYEE' ? 'You' : responsibleDepartment || 'Department')).trim(),
+    ownerDepartment,
+    displayOrder,
+    sortOrder: displayOrder,
+    mandatory: source.mandatory ?? source.isMandatory !== false,
+    isMandatory: source.mandatory ?? source.isMandatory !== false,
+    active: source.active !== false,
+    metadata: source.metadata && typeof source.metadata === 'object' ? source.metadata : {},
+  };
+}
+
+export function getOnboardingTaskTemplatesFromConfig(dashboardConfig) {
+  const configured = dashboardConfig && Object.prototype.hasOwnProperty.call(dashboardConfig, 'onboardingTasks')
+    && Array.isArray(dashboardConfig.onboardingTasks);
+  const values = configured ? dashboardConfig.onboardingTasks : ONBOARDING_TASKS_TEMPLATE;
+  return {
+    configured,
+    templates: values.map((value, index) => normalizeOnboardingTaskTemplate(value, index)),
+  };
+}
+
+function resolveTemplateDepartment(template, departments = []) {
+  if (template.responsibleDepartmentId) {
+    return departments.find((department) => department.id === template.responsibleDepartmentId) || null;
+  }
+  const requested = normalizeDepartmentName(template.responsibleDepartment || template.ownerDepartment);
+  if (!requested) return null;
+  return departments.find((department) => (
+    normalizeDepartmentName(department.name) === requested
+      || departmentTaskKey(department.name) === template.responsibleDepartment
+      || departmentTaskKey(department.name) === template.ownerDepartment
+  )) || null;
+}
+
+/** A task is generated only when its configured responsibility is applicable. */
+export function isOnboardingTemplateApplicable(template, departments = []) {
+  if (!template.active) return false;
+  if (template.taskType === 'EMPLOYEE') return true;
+  if (template.responsibleUserId) return true;
+  if (template.responsibleDepartmentId) return Boolean(resolveTemplateDepartment(template, departments));
+  if (template.responsibleDepartment === 'HR_IT' || template.ownerDepartment === 'HR_IT') {
+    return departments.some((department) => ['HR', 'IT'].includes(departmentTaskKey(department.name)));
+  }
+  return Boolean(resolveTemplateDepartment(template, departments));
+}
+
+export function taskTemplateDepartment(template, departments = []) {
+  if (template.taskType === 'EMPLOYEE') return null;
+  return resolveTemplateDepartment(template, departments);
 }
 
 /**
@@ -202,12 +302,13 @@ export function canUserUpdateTask(user, onboarding, task, departmentAssignments 
 
   const ownsDepartment = scopes.allowedTaskDepartments.includes(task.ownerDepartment)
     || isDepartmentHeadForTask(user, task, departmentAssignments);
+  const isExplicitOwner = Boolean(task.assignedToId && task.assignedToId === user.id);
   const canUpdateStatus =
     (isSelf && task.ownerDepartment === 'EMPLOYEE') ||
-    (!isSelf && (scopes.isSuperAdmin || (ownsDepartment && task.ownerDepartment !== 'EMPLOYEE')));
+    (!isSelf && (scopes.isSuperAdmin || isExplicitOwner || (ownsDepartment && task.ownerDepartment !== 'EMPLOYEE')));
 
   const canUpdateSelfRemarks = isSelf;
-  const canUpdateTeamRemarks = !isSelf && (scopes.isSuperAdmin || (ownsDepartment && task.ownerDepartment !== 'EMPLOYEE'));
+  const canUpdateTeamRemarks = !isSelf && (scopes.isSuperAdmin || isExplicitOwner || (ownsDepartment && task.ownerDepartment !== 'EMPLOYEE'));
 
   return { canUpdateStatus, canUpdateSelfRemarks, canUpdateTeamRemarks };
 }
@@ -287,14 +388,19 @@ export async function ensureEmployeeOnboardingTx(tx, { tenantId, employeeId, joi
     where: { tenantId },
     select: { dashboardConfig: true },
   });
-  const customTasks = Array.isArray(settings?.dashboardConfig?.onboardingTasks)
-    ? settings.dashboardConfig.onboardingTasks
-    : null;
-  const template = customTasks && customTasks.length > 0 ? customTasks : ONBOARDING_TASKS_TEMPLATE;
+  const { templates } = getOnboardingTaskTemplatesFromConfig(settings?.dashboardConfig);
   const departmentRows = await tx.department.findMany({
     where: { tenantId, isActive: true },
-    select: { id: true, name: true },
+    select: { id: true, name: true, headId: true, alternateHeadId: true },
   });
+  const template = templates
+    .filter((task) => isOnboardingTemplateApplicable(task, departmentRows))
+    .sort((a, b) => (a.displayOrder - b.displayOrder) || a.title.localeCompare(b.title));
+  const responsibleUserIds = Array.from(new Set(template.map((task) => task.responsibleUserId).filter(Boolean)));
+  const responsibleUsers = responsibleUserIds.length
+    ? await tx.tenantUser.findMany({ where: { tenantId, id: { in: responsibleUserIds }, isDeleted: false }, select: { id: true, name: true } })
+    : [];
+  const responsibleUserNames = new Map(responsibleUsers.map((person) => [person.id, person.name]));
 
   const created = await tx.employeeOnboarding.create({
     data: {
@@ -313,14 +419,17 @@ export async function ensureEmployeeOnboardingTx(tx, { tenantId, employeeId, joi
           description: t.description || '',
           responsibleLabel: t.responsibleLabel,
           ownerDepartment: t.ownerDepartment,
+          assignedToId: t.responsibleUserId || null,
           metadata: {
             ...(t.metadata && typeof t.metadata === 'object' ? t.metadata : {}),
-            departmentId: departmentRows.find((department) => (
-              departmentTaskKey(department.name) === t.ownerDepartment
-                || normalizeDepartmentName(department.name) === normalizeDepartmentName(t.ownerDepartment)
-            ))?.id || null,
+            templateId: t.taskKey,
+            taskType: t.taskType,
+            responsibleDepartmentId: t.responsibleDepartmentId || null,
+            responsibleUserId: t.responsibleUserId || null,
+            responsibleUserName: t.responsibleUserId ? (responsibleUserNames.get(t.responsibleUserId) || null) : null,
+            departmentId: taskTemplateDepartment(t, departmentRows)?.id || null,
           },
-          sortOrder: t.sortOrder ?? idx + 1,
+          sortOrder: t.displayOrder ?? idx + 1,
           isMandatory: t.isMandatory !== false,
           status: 'PENDING',
         })),
