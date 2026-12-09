@@ -11,6 +11,7 @@ import {
   canActorModifyTargetProfile,
   sectionHasOfficialData,
 } from './profileApproval.service.js';
+import { dispatchEmploymentVerification } from './employmentVerification.service.js';
 
 export const HR_TOP_ROW_FORBIDDEN = new Set([
   'name',
@@ -158,13 +159,16 @@ function sanitizeEmploymentEntry(raw) {
     description: String(raw?.description || '').trim(),
     exHrName: String(raw?.exHrName || '').trim(),
     exHrDesignation: String(raw?.exHrDesignation || '').trim(),
-    exHrEmail: raw?.exHrEmail ? String(raw.exHrEmail).trim().toLowerCase() : '',
+    // `previousHrEmail` is accepted as the public form name; `exHrEmail` is
+    // retained for compatibility with the existing WorkHistory column.
+    exHrEmail: String(raw?.exHrEmail || raw?.previousHrEmail || '').trim().toLowerCase(),
     exHrPhone: String(raw?.exHrPhone || '').trim(),
     experienceLetterUrl: expUrl || attachments[0]?.fileUrl || '',
     experienceLetterName: expName || attachments[0]?.fileName || '',
     employmentReportUrl: String(raw?.employmentReportUrl || '').trim(),
     employmentReportName: String(raw?.employmentReportName || '').trim(),
     attachments,
+    _sendVerificationLink: Boolean(raw?.sendLinkImmediately || raw?._sendVerificationLink),
   };
   if (!next.companyName || !next.designation || !next.startDate) {
     throw Object.assign(new Error('Company name, designation, and start date are required.'), { statusCode: 400 });
@@ -1636,6 +1640,31 @@ export async function approveProfileRequestWorkflow({ req, requestId, remarks = 
 
     return requestRow;
   });
+
+  // A self-submitted employment entry is created only after HR approval. If
+  // the employee requested verification at submission time, dispatch the
+  // guest link immediately after the record becomes official. Failures remain
+  // recoverable through the HR resend action.
+  if (updatedRequest.section === 'employment' && updatedRequest.action === 'CREATE') {
+    const values = updatedRequest.newValues && typeof updatedRequest.newValues === 'object' ? updatedRequest.newValues : {};
+    const requested = Boolean(values._sendVerificationLink || (Array.isArray(values.entries) && values.entries.some((entry) => entry?._sendVerificationLink)));
+    if (requested) {
+      const targetValues = Array.isArray(values.entries) ? values.entries.find((entry) => entry?._sendVerificationLink) || values.entries[0] : values;
+      const workHistory = await prisma.workHistory.findFirst({
+        where: { userId: updatedRequest.employeeId, companyName: targetValues?.companyName, exHrEmail: targetValues?.exHrEmail || undefined },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (workHistory) {
+        const dispatch = await dispatchEmploymentVerification({
+          workHistoryId: workHistory.id,
+          tenantId: req.tenantId,
+          employeeName: updatedRequest.employee?.name,
+          actorName: approverName,
+        });
+        if (dispatch.status !== 'SENT') console.error(`[employment-verification] automatic dispatch after approval failed request=${updatedRequest.id}: ${dispatch.error}`);
+      }
+    }
+  }
 
   try {
     emitToTenant(req.tenantId, 'employee_status_updated', {
