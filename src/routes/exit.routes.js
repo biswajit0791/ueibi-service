@@ -15,6 +15,7 @@ import {
   listOffboardingDirectory,
   getOffboardingDetail,
   initiate12StepExit,
+  decideUnplannedExit,
   updateExitTask,
   reassignExitTask,
   addHandoverItem,
@@ -73,6 +74,7 @@ router.get('/exit/my-status', requireAuth, requireTenant, getMyExitStatus);
 
 // Initiation (Planned & Unplanned)
 router.post('/exit/:employeeId/initiate', requireAuth, requireTenant, authorize('SUPER_ADMIN', 'ADMIN', 'CMD', 'HR'), offboardEmployee, initiate12StepExit);
+router.post('/exit/:exitId/unplanned-approval', requireAuth, requireTenant, authorize('SUPER_ADMIN', 'ADMIN', 'CMD', 'HR'), decideUnplannedExit);
 
 // Detail & Status
 router.get('/exit/:exitId/detail', requireAuth, requireTenant, authorize('SUPER_ADMIN', 'ADMIN', 'CMD', 'HR', 'MANAGER', 'FINANCE', 'EMPLOYEE'), getOffboardingDetail);
