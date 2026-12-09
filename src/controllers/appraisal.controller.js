@@ -2100,6 +2100,7 @@ export async function getMyNominatedPeers(req, res, next) {
             email: true,
             designation: true,
             department: true,
+            profilePhoto: true,
           },
         },
       },
@@ -2176,6 +2177,7 @@ export async function getPendingNominationsForMe(req, res, next) {
             email: true,
             designation: true,
             department: true,
+            profilePhoto: true,
           },
         },
         cycle: {
@@ -2369,7 +2371,7 @@ export async function getSubmittedPeerFeedback(req, res, next) {
       include: {
         feedback: true,
         reviewee: {
-          select: { id: true, name: true, designation: true, department: true },
+          select: { id: true, name: true, designation: true, department: true, profilePhoto: true },
         },
         cycle: {
           select: { id: true, name: true },
