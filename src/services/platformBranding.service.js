@@ -8,6 +8,13 @@
 import { prisma } from '../lib/prisma.js';
 
 const SINGLETON = 'singleton';
+let cachedBranding = null;
+
+function withVersion(url, version) {
+  if (!url || !version) return url || null;
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}v=${version}`;
+}
 
 let tableEnsured = false;
 async function ensureTable(client = prisma) {
@@ -16,17 +23,17 @@ async function ensureTable(client = prisma) {
     await client.$executeRawUnsafe(`
       CREATE TABLE IF NOT EXISTS "platform_branding" (
         "id" TEXT NOT NULL DEFAULT 'singleton',
-        "platformName" TEXT NOT NULL DEFAULT 'UEIBI',
-        "tagline" TEXT NOT NULL DEFAULT 'Enterprise Operations & Governance',
-        "badgeText" TEXT NOT NULL DEFAULT 'ENTERPRISE HUB',
+        "platformName" TEXT NOT NULL DEFAULT 'Karyam',
+        "tagline" TEXT NOT NULL DEFAULT 'People • Progress • Results',
+        "badgeText" TEXT NOT NULL DEFAULT 'ENTERPRISE HRMS',
         "logoUrl" TEXT,
         "logoDarkUrl" TEXT,
         "iconUrl" TEXT,
         "faviconUrl" TEXT,
-        "primaryColor" TEXT NOT NULL DEFAULT '#4f46e5',
-        "gradientStart" TEXT NOT NULL DEFAULT '#4f46e5',
-        "gradientEnd" TEXT NOT NULL DEFAULT '#3b82f6',
-        "copyrightText" TEXT NOT NULL DEFAULT 'UEIBI Platform Inc. All rights reserved.',
+        "primaryColor" TEXT NOT NULL DEFAULT '#054CAE',
+        "gradientStart" TEXT NOT NULL DEFAULT '#054CAE',
+        "gradientEnd" TEXT NOT NULL DEFAULT '#05AE87',
+        "copyrightText" TEXT NOT NULL DEFAULT 'Karyam HRMS. All rights reserved.',
         "updatedById" TEXT,
         "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
         "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -39,44 +46,54 @@ async function ensureTable(client = prisma) {
   }
 }
 
-/** Fallback values matching the current UEIBI theme */
+/** Fallback values matching the official Karyam Design System */
 export function fallbackBranding() {
   return {
     id: SINGLETON,
-    platformName: 'UEIBI',
-    tagline: 'Enterprise Operations & Governance',
-    badgeText: 'ENTERPRISE HUB',
+    platformName: 'Karyam',
+    tagline: 'People • Progress • Results',
+    badgeText: 'ENTERPRISE HRMS',
     logoUrl: null,
     logoDarkUrl: null,
     iconUrl: null,
     faviconUrl: null,
-    primaryColor: '#4f46e5',
-    gradientStart: '#4f46e5',
-    gradientEnd: '#3b82f6',
-    copyrightText: 'UEIBI Platform Inc. All rights reserved.',
+    primaryColor: '#054CAE',
+    gradientStart: '#054CAE',
+    gradientEnd: '#05AE87',
+    copyrightText: 'Karyam HRMS. All rights reserved.',
     updatedById: null,
     updatedAt: null,
+    version: 1,
     isDefault: true,
   };
 }
 
-const toPlain = (row) => ({
-  id: row.id || SINGLETON,
-  platformName: row.platformName || 'UEIBI',
-  tagline: row.tagline || 'Enterprise Operations & Governance',
-  badgeText: row.badgeText || 'ENTERPRISE HUB',
-  logoUrl: row.logoUrl || null,
-  logoDarkUrl: row.logoDarkUrl || null,
-  iconUrl: row.iconUrl || null,
-  faviconUrl: row.faviconUrl || null,
-  primaryColor: row.primaryColor || '#4f46e5',
-  gradientStart: row.gradientStart || '#4f46e5',
-  gradientEnd: row.gradientEnd || '#3b82f6',
-  copyrightText: row.copyrightText || 'UEIBI Platform Inc. All rights reserved.',
-  updatedById: row.updatedById || null,
-  updatedAt: row.updatedAt || null,
-  isDefault: false,
-});
+const toPlain = (row) => {
+  const version = row.updatedAt ? new Date(row.updatedAt).getTime() : 1;
+  return {
+    id: row.id || SINGLETON,
+    platformName: row.platformName || 'Karyam',
+    tagline: row.tagline || 'People • Progress • Results',
+    badgeText: row.badgeText || 'ENTERPRISE HRMS',
+    logoUrl: withVersion(row.logoUrl || null, version),
+    logoDarkUrl: withVersion(row.logoDarkUrl || null, version),
+    iconUrl: withVersion(row.iconUrl || null, version),
+    faviconUrl: withVersion(row.faviconUrl || null, version),
+    primaryColor: row.primaryColor || '#054CAE',
+    gradientStart: row.gradientStart || '#054CAE',
+    gradientEnd: row.gradientEnd || '#05AE87',
+    copyrightText: row.copyrightText || 'Karyam HRMS. All rights reserved.',
+    updatedById: row.updatedById || null,
+    updatedAt: row.updatedAt || null,
+    version,
+    isDefault: false,
+  };
+};
+
+/** Synchronous getter for templates/PDFs — returns cached DB branding or official Karyam defaults */
+export function getCachedPlatformBranding() {
+  return cachedBranding || fallbackBranding();
+}
 
 /** Retrieves current platform branding with graceful fallback */
 export async function getPlatformBranding(client = prisma) {
@@ -84,11 +101,15 @@ export async function getPlatformBranding(client = prisma) {
     await ensureTable(client);
     if (client.platformBranding) {
       const row = await client.platformBranding.findUnique({ where: { id: SINGLETON } });
-      return row ? toPlain(row) : fallbackBranding();
+      const result = row ? toPlain(row) : fallbackBranding();
+      cachedBranding = result;
+      return result;
     }
     // Fallback direct raw query if Prisma client has not regenerated yet
     const rows = await client.$queryRawUnsafe(`SELECT * FROM "platform_branding" WHERE id = $1 LIMIT 1`, SINGLETON);
-    return rows && rows.length > 0 ? toPlain(rows[0]) : fallbackBranding();
+    const result = rows && rows.length > 0 ? toPlain(rows[0]) : fallbackBranding();
+    cachedBranding = result;
+    return result;
   } catch (err) {
     console.warn('[Branding] Failed to read platform_branding row, using fallback:', err.message);
     return fallbackBranding();
@@ -99,18 +120,19 @@ export async function getPlatformBranding(client = prisma) {
 export async function savePlatformBranding(data, updatedById, client = prisma) {
   await ensureTable(client);
   const now = new Date();
+  const stripQuery = (u) => (typeof u === 'string' ? u.split('?')[0] : null) || null;
   const payload = {
-    platformName: data.platformName?.trim() || 'UEIBI',
-    tagline: data.tagline?.trim() || 'Enterprise Operations & Governance',
-    badgeText: data.badgeText?.trim() || 'ENTERPRISE HUB',
-    logoUrl: data.logoUrl || null,
-    logoDarkUrl: data.logoDarkUrl || null,
-    iconUrl: data.iconUrl || null,
-    faviconUrl: data.faviconUrl || null,
-    primaryColor: data.primaryColor || '#4f46e5',
-    gradientStart: data.gradientStart || '#4f46e5',
-    gradientEnd: data.gradientEnd || '#3b82f6',
-    copyrightText: data.copyrightText?.trim() || 'UEIBI Platform Inc. All rights reserved.',
+    platformName: data.platformName?.trim() || 'Karyam',
+    tagline: data.tagline?.trim() || 'People • Progress • Results',
+    badgeText: data.badgeText?.trim() || 'ENTERPRISE HRMS',
+    logoUrl: stripQuery(data.logoUrl),
+    logoDarkUrl: stripQuery(data.logoDarkUrl),
+    iconUrl: stripQuery(data.iconUrl),
+    faviconUrl: stripQuery(data.faviconUrl),
+    primaryColor: data.primaryColor || '#054CAE',
+    gradientStart: data.gradientStart || '#054CAE',
+    gradientEnd: data.gradientEnd || '#05AE87',
+    copyrightText: data.copyrightText?.trim() || 'Karyam HRMS. All rights reserved.',
     updatedById: updatedById || null,
   };
 
@@ -121,7 +143,9 @@ export async function savePlatformBranding(data, updatedById, client = prisma) {
         create: { id: SINGLETON, ...payload },
         update: { ...payload },
       });
-      return toPlain(row);
+      const result = toPlain(row);
+      cachedBranding = result;
+      return result;
     }
   } catch (prismaErr) {
     // Continue to raw upsert below if Prisma model not regenerated
@@ -162,7 +186,9 @@ export async function savePlatformBranding(data, updatedById, client = prisma) {
     now
   );
 
-  return toPlain({ id: SINGLETON, ...payload, updatedAt: now });
+  const result = toPlain({ id: SINGLETON, ...payload, updatedAt: now });
+  cachedBranding = result;
+  return result;
 }
 
 /** Resets platform branding to original defaults */

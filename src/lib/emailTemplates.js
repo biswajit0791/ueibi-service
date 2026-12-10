@@ -1,9 +1,24 @@
 import { env } from '../config/env.js';
+import { getCachedPlatformBranding } from '../services/platformBranding.service.js';
 
 /**
- * Base email wrapper with UEIBI branding, clean card design, and responsive layout.
+ * Base email wrapper with dynamic Karyam platform branding, clean card design, and responsive layout.
  */
 export function renderEmailWrapper({ title, preheader, contentHtml }) {
+  const b = getCachedPlatformBranding();
+  const brandName = b.platformName || 'Karyam';
+  const rawLogo = b.logoDarkUrl || b.logoUrl || b.iconUrl;
+  const baseUrl = String(env.appBaseUrl || '').replace(/\/+$/, '');
+  const absLogoUrl = rawLogo ? (rawLogo.startsWith('http') ? rawLogo : `${baseUrl}${rawLogo.startsWith('/') ? '' : '/'}${rawLogo}`) : null;
+  const primaryColor = b.primaryColor || '#054CAE';
+
+  const brandBadgeHtml = absLogoUrl
+    ? `<img src="${absLogoUrl}" alt="${brandName}" style="max-height: 44px; max-width: 200px; object-fit: contain; display: inline-block;" />`
+    : `<div style="display: inline-block; background-color: rgba(255, 255, 255, 0.12); border: 1px solid rgba(255, 255, 255, 0.25); border-radius: 12px; padding: 10px 20px;">
+         <span style="font-size: 24px; font-weight: 800; letter-spacing: 1.5px; color: #ffffff; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">${brandName}</span>
+         <span style="display: inline-block; width: 8px; height: 8px; background-color: #05AE87; border-radius: 50%; margin-left: 6px;"></span>
+       </div>`;
+
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -17,24 +32,21 @@ export function renderEmailWrapper({ title, preheader, contentHtml }) {
   </style>
   <![endif]-->
 </head>
-<body style="margin: 0; padding: 0; background-color: #f1f5f9; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased; color: #1e293b;">
+<body style="margin: 0; padding: 0; background-color: #F6F8FC; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased; color: #05143F;">
   ${preheader ? `<div style="display: none; max-height: 0px; overflow: hidden; font-size: 1px; line-height: 1px; color: #fff; opacity: 0;">${preheader}</div>` : ''}
   
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color: #f1f5f9; padding: 32px 16px;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color: #F6F8FC; padding: 32px 16px;">
     <tr>
       <td align="center">
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width: 580px; width: 100%;">
           
           <!-- Header Banner -->
           <tr>
-            <td style="background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%); padding: 32px 40px; border-top-left-radius: 16px; border-top-right-radius: 16px; text-align: center;">
+            <td style="background: linear-gradient(135deg, #05143F 0%, ${primaryColor} 100%); padding: 28px 40px; border-top-left-radius: 16px; border-top-right-radius: 16px; text-align: center;">
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
                 <tr>
                   <td align="center">
-                    <div style="display: inline-block; background-color: rgba(99, 102, 241, 0.15); border: 1px solid rgba(99, 102, 241, 0.3); border-radius: 12px; padding: 10px 20px;">
-                      <span style="font-size: 24px; font-weight: 800; letter-spacing: 2px; color: #ffffff; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">UEIBI</span>
-                      <span style="display: inline-block; width: 8px; height: 8px; background-color: #6366f1; border-radius: 50%; margin-left: 4px;"></span>
-                    </div>
+                    ${brandBadgeHtml}
                   </td>
                 </tr>
               </table>
@@ -43,16 +55,16 @@ export function renderEmailWrapper({ title, preheader, contentHtml }) {
 
           <!-- Main Card Body -->
           <tr>
-            <td style="background-color: #ffffff; padding: 40px; border-bottom-left-radius: 16px; border-bottom-right-radius: 16px; box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.05), 0 4px 6px -2px rgba(0, 0, 0, 0.02); border: 1px solid #e2e8f0; border-top: none;">
+            <td style="background-color: #ffffff; padding: 36px 40px; border-bottom-left-radius: 16px; border-bottom-right-radius: 16px; box-shadow: 0 10px 15px -3px rgba(5, 20, 63, 0.05), 0 4px 6px -2px rgba(5, 20, 63, 0.02); border: 1px solid #DDE4F0; border-top: none;">
               ${contentHtml}
             </td>
           </tr>
 
           <!-- Footer -->
           <tr>
-            <td style="padding: 24px 20px; text-align: center; font-size: 13px; color: #64748b;">
-              <p style="margin: 0 0 8px 0; font-weight: 500;">UEIBI Business Operations Platform</p>
-              <p style="margin: 0; font-size: 12px; color: #94a3b8;">This is an automated notification. If you need assistance, please contact administrator@ueibi.com.</p>
+            <td style="padding: 24px 20px; text-align: center; font-size: 13px; color: #5A6B8C;">
+              <p style="margin: 0 0 6px 0; font-weight: 600; color: #05143F;">${brandName} — ${b.tagline || 'People • Progress • Results'}</p>
+              <p style="margin: 0; font-size: 12px; color: #617397;">${b.copyrightText || 'Karyam HRMS. All rights reserved.'}</p>
             </td>
           </tr>
 

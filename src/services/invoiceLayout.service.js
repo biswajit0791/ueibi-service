@@ -1,3 +1,5 @@
+import { getCachedPlatformBranding } from './platformBranding.service.js';
+
 /**
  * invoiceLayout.service.js — turning designer settings into an invoice template.
  *
@@ -156,8 +158,9 @@ const ICONS = {
 };
 
 function buildModernBrandedHtml(s) {
-  const brand = colour(s.primaryBrand, '#6417FF');
-  const logo = imageUrl(s.logoUrl);
+  const pb = getCachedPlatformBranding();
+  const brand = colour(s.primaryBrand, pb.primaryColor || '#054CAE');
+  const logo = imageUrl(s.logoUrl || pb.logoUrl);
   const signature = imageUrl(s.signatureUrl);
   const seal = imageUrl(s.sealUrl);
   const out = [];

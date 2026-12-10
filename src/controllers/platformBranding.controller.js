@@ -39,21 +39,21 @@ export async function updateBranding(req, res, next) {
     // Audit the action
     await recordPlatformAction({
       action: PLATFORM_ACTIONS.BRANDING_UPDATED,
-      actorId: req.user?.id,
-      entityType: 'PLATFORM_BRANDING',
-      entityId: 'singleton',
-      metadata: {
-        changedBy: req.user?.email,
-        before: {
-          platformName: previous.platformName,
-          logoUrl: previous.logoUrl,
-          iconUrl: previous.iconUrl,
-        },
-        after: {
-          platformName: updated.platformName,
-          logoUrl: updated.logoUrl,
-          iconUrl: updated.iconUrl,
-        },
+      targetType: 'PLATFORM_BRANDING',
+      targetId: 'singleton',
+      beforeValue: {
+        platformName: previous.platformName,
+        logoUrl: previous.logoUrl,
+        logoDarkUrl: previous.logoDarkUrl,
+        iconUrl: previous.iconUrl,
+        faviconUrl: previous.faviconUrl,
+      },
+      afterValue: {
+        platformName: updated.platformName,
+        logoUrl: updated.logoUrl,
+        logoDarkUrl: updated.logoDarkUrl,
+        iconUrl: updated.iconUrl,
+        faviconUrl: updated.faviconUrl,
       },
       req,
     }).catch((auditErr) => console.warn('[Branding] Failed to record audit log:', auditErr.message));
@@ -73,17 +73,24 @@ export async function updateBranding(req, res, next) {
  */
 export async function resetBranding(req, res, next) {
   try {
+    const previous = await getPlatformBranding();
     const reset = await resetPlatformBranding(req.user?.id);
 
     await recordPlatformAction({
       action: PLATFORM_ACTIONS.BRANDING_UPDATED,
-      actorId: req.user?.id,
-      entityType: 'PLATFORM_BRANDING',
-      entityId: 'singleton',
-      metadata: {
-        action: 'RESET_TO_DEFAULTS',
-        resetBy: req.user?.email,
+      targetType: 'PLATFORM_BRANDING',
+      targetId: 'singleton',
+      beforeValue: {
+        platformName: previous.platformName,
+        logoUrl: previous.logoUrl,
+        logoDarkUrl: previous.logoDarkUrl,
       },
+      afterValue: {
+        platformName: reset.platformName,
+        logoUrl: reset.logoUrl,
+        logoDarkUrl: reset.logoDarkUrl,
+      },
+      reason: 'RESET_TO_DEFAULTS',
       req,
     }).catch((auditErr) => console.warn('[Branding] Failed to record audit log:', auditErr.message));
 
