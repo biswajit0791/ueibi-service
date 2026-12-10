@@ -31,6 +31,13 @@ import {
   sendFinalDocuments12Step,
   closeExitProcess12Step,
 } from '../controllers/exit12Step.controller.js';
+import {
+  getWorkflowConfig,
+  createWorkflowTask,
+  updateWorkflowTask,
+  reorderWorkflowTasks,
+  deleteWorkflowTask,
+} from '../controllers/exitWorkflowConfig.controller.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requireTenant } from '../middleware/tenantScope.js';
 import { authorize } from '../middleware/rbac.js';
@@ -66,6 +73,13 @@ const legacyExitEmployee = requirePermission('exit.execute', {
 
 router.get('/exit', requireAuth, requireTenant, authorize('SUPER_ADMIN', 'ADMIN', 'CMD', 'HR', 'MANAGER', 'FINANCE', 'EMPLOYEE'), listOffboardingDirectory);
 router.get('/exit/hierarchy-options/:employeeId', requireAuth, requireTenant, authorize('SUPER_ADMIN', 'ADMIN', 'CMD', 'HR'), getExitHierarchyOptions);
+
+// Dynamic Offboarding Workflow Configuration (HR / Admin / Leadership only)
+router.get('/exit/config/tasks', requireAuth, requireTenant, authorize('SUPER_ADMIN', 'ADMIN', 'CMD', 'HR'), getWorkflowConfig);
+router.post('/exit/config/tasks', requireAuth, requireTenant, authorize('SUPER_ADMIN', 'ADMIN', 'CMD', 'HR'), createWorkflowTask);
+router.put('/exit/config/tasks/reorder', requireAuth, requireTenant, authorize('SUPER_ADMIN', 'ADMIN', 'CMD', 'HR'), reorderWorkflowTasks);
+router.patch('/exit/config/tasks/:templateId', requireAuth, requireTenant, authorize('SUPER_ADMIN', 'ADMIN', 'CMD', 'HR'), updateWorkflowTask);
+router.delete('/exit/config/tasks/:templateId', requireAuth, requireTenant, authorize('SUPER_ADMIN', 'ADMIN', 'CMD', 'HR'), deleteWorkflowTask);
 
 // Legacy & Inbox endpoints (kept compatible)
 router.get('/exit/pending', requireAuth, requireTenant, authorize('SUPER_ADMIN', 'ADMIN', 'CMD', 'HR', 'FINANCE'), listPendingExits);
