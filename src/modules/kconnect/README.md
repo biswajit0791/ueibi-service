@@ -21,6 +21,14 @@ entry in `roleHierarchy.service.js`, which the sidebar visibility needs.
 - `learning/`: the self-learning loop (described below)
 - `engine.js`: orchestration. `answer()` is the only entry point.
 
+## Company lexicon (learned from live data)
+`data/lexicon.js` reads each tenant's active leave types and published policies every 10 minutes. It maps their
+words to topics:
+- leave codes, and the initials of multi-word names (e.g. Casual Leave → `cl`), map to leave
+- policy title words and acronyms (e.g. `posh`, `travel`) map to policy
+
+Lexicon words are applied only when a question has no topic of its own, so they never override normal understanding.
+
 ## Self-learning
 | Signal | Lesson |
 |---|---|
@@ -61,4 +69,4 @@ There is no Prisma migration. If Mongo is offline, learning pauses and answers k
 Frontend: set `VITE_KCONNECT_ENABLED=false` to hide the launcher, page and route.
 
 ## Tests
-`node --test tests/unit/kconnect.*.test.js`: NLU (68), engine and scoping (33), learning (8).
+`node --test tests/unit/kconnect.*.test.js`: NLU and lexicon (69), engine and scoping (35), learning (8). A read-only smoke test against the live DB is described in the PR.

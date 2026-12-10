@@ -11,7 +11,7 @@
  */
 import { has, hasAll } from './parse.js';
 
-const DOMAIN = ['goal', 'task', 'milestone', 'leave', 'wfh', 'approval', 'onboarding', 'exit', 'appraisal', 'policy', 'sales', 'support', 'risk', 'load', 'insight', 'blocked', 'onleave'];
+export const DOMAIN = ['goal', 'task', 'milestone', 'leave', 'wfh', 'approval', 'onboarding', 'exit', 'appraisal', 'policy', 'sales', 'support', 'risk', 'load', 'insight', 'blocked', 'onleave'];
 const noDomain = (q) => !has(q, ...DOMAIN);
 
 /**

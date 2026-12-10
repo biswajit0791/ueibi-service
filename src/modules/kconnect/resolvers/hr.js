@@ -10,6 +10,7 @@ import { searchPolicies } from '../data/search.js';
 import { answer, followUp, action, listCard, noticeCard, noAccess } from '../lib/answer.js';
 import { LINKS, plural, statusPill, titleCase, truncate, clampPercent, pick, listJoin } from '../lib/format.js';
 import { has } from '../nlu/parse.js';
+import { STOPWORDS } from '../nlu/vocabulary.js';
 
 /** The person a question is about: a named visible colleague, else the caller. */
 function subjectPerson(ctx) {
@@ -34,7 +35,14 @@ export async function leaveBalance(ctx, { intro = null } = {}) {
   const types = data.leaveTypes || [];
   const wfh = data.wfh;
   const wantsWfh = has(ctx.q, 'wfh') && !has(ctx.q, 'leave');
-  const named = types.find((t) => ctx.q.text.includes(String(t.name || '').toLowerCase().split(' ')[0]) && t.name.length > 3);
+  // "casual leave", "casual", "CL" (initials) or the type's code all name a type.
+  const said = new Set(ctx.q.tokens);
+  const named = types.find((t) => {
+    const parts = String(t.name || '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    if (!parts.length || t.name.length <= 3) return false;
+    const initials = parts.length >= 2 ? parts.map((w) => w[0]).join('') : null;
+    return said.has(parts[0]) || (initials && said.has(initials)) || (t.code && said.has(String(t.code).toLowerCase()));
+  });
 
   const items = types.map((t) => ({
     label: t.name,
@@ -419,15 +427,20 @@ export async function pendingSelfAppraisals(ctx) {
 
 /* ───────────────────────────── policy ───────────────────────────── */
 
+const POLICY_WORDS = new Set(['policy', 'policies', 'rule', 'rules', 'handbook', 'guideline', 'guidelines', 'document', 'documents', 'sop', 'me', 'my', 'our', 'company']);
+
 export async function policyFind(ctx) {
   const { q, scope, clock } = ctx;
-  const phrase = ctx.entity?.type === 'policy' ? null : (q.phrase || q.nameWords.join(' ')) || null;
+  // "leave policy" → topic "leave": vocabulary words are valid topics here, so
+  // fall back to the question's own words minus the generic policy words.
+  const phrase = ctx.entity?.type === 'policy' ? null
+    : (q.phrase || q.nameWords.join(' ') || q.tokens.filter((t) => !t.startsWith('_') && !STOPWORDS.has(t) && !POLICY_WORDS.has(t)).join(' ')) || null;
   let matches;
   if (ctx.entity?.type === 'policy') matches = [{ id: ctx.entity.id, label: ctx.entity.label, score: 1 }];
   else matches = await searchPolicies(scope, phrase, 5);
 
   const best = matches[0];
-  if (!best || (phrase && best.score < 0.45)) {
+  if (!best || !ctx.entity && (!phrase || best.score < 0.45)) {
     const all = await searchPolicies(scope, null, 8);
     return answer({
       reply: phrase ? `I couldn't find a policy matching **${truncate(phrase, 50)}**. Here are the policies available to you.` : `Here are the policies available to you.`,

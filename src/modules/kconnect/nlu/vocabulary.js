@@ -51,7 +51,7 @@ const WORD_TABLE = {
   onboarding: ['onboarding', 'onboard', 'joiner', 'joiners', 'joinee', 'joinees', 'induction'],
   exit: ['exit', 'exits', 'offboarding', 'offboard', 'resignation', 'resignations', 'resigned', 'resign', 'relieving', 'clearance', 'clearances', 'fnf', 'separation'],
   appraisal: ['appraisal', 'appraisals', 'apprisal', 'review', 'reviews', 'rating', 'ratings', 'increment', 'hike'],
-  policy: ['policy', 'policies', 'guideline', 'guidelines', 'handbook', 'sop', 'sops', 'rulebook'],
+  policy: ['policy', 'policies', 'guideline', 'guidelines', 'handbook', 'sop', 'sops', 'rulebook', 'rule', 'rules'],
   accept: ['accept', 'accepted', 'acknowledge', 'acknowledged', 'sign', 'signed', 'unsigned', 'acceptance'],
   update: ['update', 'updates', 'status', 'progress', 'latest', 'news', 'happening', 'going', 'where', 'track'],
   me: ['me', 'my', 'mine', 'i', 'myself', 'im'],

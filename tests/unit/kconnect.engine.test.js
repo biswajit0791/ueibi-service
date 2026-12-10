@@ -86,6 +86,9 @@ const QUESTIONS = [
   ["What's the update on CRM migration project?", 'entity.detail'],
   ['status of run test import task', 'entity.detail'],
   ['show my goals', 'goal.list'],
+  // Company lexicon learned from live data: leave type code + policy title words.
+  ['how many CL do I have', 'leave.balance'],
+  ['travel reimbursement', 'policy.find'],
   ['which goals are delayed', 'goal.list'],
   ['what is due today', 'task.list'],
   ['my overdue tasks', 'task.list'],

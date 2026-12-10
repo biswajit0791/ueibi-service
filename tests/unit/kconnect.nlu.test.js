@@ -135,3 +135,22 @@ test('picked goal + "open tasks" lists the goal tasks; person questions summaris
   assert.equal(top('update on Rohit', { person: true }), 'person.summary');
   assert.equal(top('leave balance of Rohit', { person: true }), 'leave.balance');
 });
+
+test('company lexicon: learns leave codes and policy words from live data, only rescues misses', async () => {
+  const { buildLexicon, applyLexicon } = await import('../../src/modules/kconnect/data/lexicon.js');
+  const { parseQuestion: parse } = await import('../../src/modules/kconnect/nlu/parse.js');
+  const lex = buildLexicon({
+    leaveTypes: [{ name: 'Casual Leave', code: 'CL' }, { name: 'Comp Off', code: 'CO' }, { name: 'Bereavement Leave', code: 'BRV' }],
+    policies: [{ title: 'POSH Policy' }, { title: 'Travel & Expense Policy' }],
+  });
+  assert.equal(lex.get('cl'), 'leave');
+  assert.equal(lex.get('bereavement'), 'leave');
+  assert.equal(buildLexicon({ leaveTypes: [{ name: 'Sick Leave', code: 'SICK' }] }).get('sl'), 'leave');
+  assert.equal(lex.get('posh'), 'policy');
+  assert.equal(lex.get('travel'), 'policy');
+  assert.ok(!lex.has('policy') && !lex.has('employee'));
+  assert.ok(applyLexicon(parse('how many bereavement days left'), lex).concepts.has('leave'));
+  // A question that already has a topic is left alone.
+  const goalQ = applyLexicon(parse('show my goals about travel'), lex);
+  assert.ok(!goalQ.concepts.has('policy'));
+});

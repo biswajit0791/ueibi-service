@@ -22,6 +22,7 @@ import { makeClock } from './lib/clock.js';
 import { answer as shape, followUp, noticeCard } from './lib/answer.js';
 import { truncate } from './lib/format.js';
 import { getScope, getDirectory, canSeePerson, and } from './data/scope.js';
+import { getLexicon, applyLexicon } from './data/lexicon.js';
 import { searchWork, findPeopleInText } from './data/search.js';
 import { kconnectConfig } from './config.js';
 import * as work from './resolvers/work.js';
@@ -192,8 +193,9 @@ function didYouMean(ranked, chosen) {
 export async function answer({ user, text, refs = [], context = null, tzOffset = 0, source = 'typed', replyTo = null }) {
   const started = performance.now();
   const id = randomUUID();
-  const [scope, directory] = await Promise.all([getScope(user), getDirectory(user.tenantId)]);
-  const ctx = { user, scope, directory, clock: makeClock(tzOffset), q: parseQuestion(text), seed: id, entity: null, person: null };
+  const [scope, directory, lexicon] = await Promise.all([getScope(user), getDirectory(user.tenantId), getLexicon(user.tenantId)]);
+  const q = applyLexicon(parseQuestion(text), lexicon);
+  const ctx = { user, scope, directory, clock: makeClock(tzOffset), q, seed: id, entity: null, person: null };
 
   await resolveReferences(ctx, refs, context);
 

@@ -136,12 +136,20 @@ async function collectApprovals(ctx, { countsOnly = false } = {}) {
     item: (t) => ({ title: t.title, subtitle: ctx.directory.byId.get(t.onboarding?.employeeId)?.name, status: statusPill(t.status), href: scope.isElevated ? LINKS.onboardingAdmin : LINKS.onboarding }),
   });
 
+  // Each source is independent: one unavailable module (table missing, query
+  // error) must not blank the whole digest — it just counts as empty.
   const results = await Promise.all(sources.map(async (s) => {
-    const [count, rows] = await Promise.all([
-      s.model.count({ where: s.where }),
-      take ? s.model.findMany({ where: s.where, select: s.select, orderBy: s.orderBy, take }) : [],
-    ]);
-    return { key: s.key, label: s.label, icon: s.icon, href: s.href, count, items: rows.map(s.item) };
+    try {
+      if (!s.model) throw new Error('model unavailable');
+      const [count, rows] = await Promise.all([
+        s.model.count({ where: s.where }),
+        take ? s.model.findMany({ where: s.where, select: s.select, orderBy: s.orderBy, take }) : [],
+      ]);
+      return { key: s.key, label: s.label, icon: s.icon, href: s.href, count, items: rows.map(s.item) };
+    } catch (err) {
+      console.warn('[kconnect] approval source skipped', JSON.stringify({ source: s.key, error: err?.message?.split('\n')[0] }));
+      return { key: s.key, label: s.label, icon: s.icon, href: s.href, count: 0, items: [] };
+    }
   }));
   return results;
 }
