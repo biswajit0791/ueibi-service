@@ -1,0 +1,108 @@
+/**
+ * The assistant's vocabulary.
+ *
+ * Words map to *concepts*; intents are scored on concepts, never on raw words,
+ * so "project", "initiative" and "OKR" all mean `goal`, and "WFH", "remote"
+ * and "work from home" all mean `wfh`. Extend these tables to teach the
+ * assistant new phrasings — no code change needed.
+ */
+
+/** Multi-word phrases, rewritten before tokenising. Order matters (longest first). */
+export const PHRASES = [
+  [/\bwhat'?s new\b|\bwhat is new\b|\bwhat did i miss\b|\bany updates? for me\b|\bcatch me up\b|\bmy day\b|\bbrief me\b|\bwhat'?s up\b/g, ' _whatsnew '],
+  [/\bwhat can you do\b|\bhow (do|does) (this|it|you) work\b|\bwhat do you do\b/g, ' help '],
+  [/\bgood (morning|afternoon|evening|day)\b/g, ' hello '],
+  [/\bthank(s| you)\b|\bthanks a lot\b/g, ' thanks '],
+  [/\bwork(ing)? from home\b/g, ' wfh '],
+  [/\btime off\b|\bdays? off\b/g, ' leave '],
+  [/\bon leave\b|\bout of (the )?office\b|\bon vacation\b|\bnot in office\b/g, ' _onleave '],
+  [/\bnew (joiners?|joinees?|hires?|employees?|recruits?)\b/g, ' onboarding '],
+  [/\bnotice period\b|\blast working day\b|\bfull and final\b|\bf ?& ?f\b|\bexit process\b/g, ' exit '],
+  [/\bself[- ]?(appraisals?|reviews?|assessments?)\b/g, ' appraisal _self '],
+  [/\bperformance (reviews?|appraisals?)\b/g, ' appraisal '],
+  [/\bwaiting (on|for)\b|\bdepends? on\b|\bheld up\b|\bholding (up )?(my|our|the)\b/g, ' blocked '],
+  [/\bat risk\b|\bred flags?\b|\bgoing off track\b|\boff track\b/g, ' risk '],
+  [/\b(pending|waiting) (with|on|for) me\b|\bawaiting (my|me)\b|\bneeds? my (approval|action|sign ?off)\b|\bfor my approval\b|\bto approve\b/g, ' approval _mine '],
+  [/\bhigh pending\b|\bmost (pending|tasks|work)\b|\bwho is (busy|overloaded)\b/g, ' load '],
+  [/\bthis week\b/g, ' _thisweek '],
+  [/\bnext week\b/g, ' _nextweek '],
+  [/\bthis month\b/g, ' _thismonth '],
+  [/\bhow many\b|\bhow much\b/g, ' _howmany '],
+  [/\bremind me\b/g, ' reminder '],
+  [/\bby department\b|\bacross departments?\b|\bdepartment wise\b|\bdept wise\b/g, ' department '],
+];
+
+/** Single words → concept. */
+const WORD_TABLE = {
+  goal: ['goal', 'goals', 'project', 'projects', 'initiative', 'initiatives', 'objective', 'objectives', 'okr', 'okrs', 'kra', 'kras'],
+  task: ['task', 'tasks', 'todo', 'todos', 'deliverable', 'deliverables', 'assignment', 'assignments', 'work'],
+  milestone: ['milestone', 'milestones', 'checkpoint', 'checkpoints'],
+  due: ['due', 'deadline', 'deadlines', 'upcoming'],
+  overdue: ['overdue', 'late', 'delayed', 'delay', 'delays', 'slipping', 'behind', 'missed', 'lagging'],
+  blocked: ['blocked', 'blocking', 'blocker', 'blockers', 'dependency', 'dependencies', 'dependent', 'stuck'],
+  leave: ['leave', 'leaves', 'vacation', 'pto', 'holiday', 'casual', 'sick', 'earned', 'privilege'],
+  wfh: ['wfh', 'remote'],
+  balance: ['balance', 'balances', 'remaining', 'left', 'available', 'quota', 'entitlement'],
+  approval: ['approval', 'approvals', 'approve', 'approving', 'signoff', 'sanction'],
+  pending: ['pending', 'outstanding', 'open', 'unfinished', 'incomplete'],
+  request: ['request', 'requests', 'application', 'applications', 'applied'],
+  apply: ['apply', 'applying', 'book', 'raise'],
+  team: ['team', 'teams', 'reportee', 'reportees', 'reports', 'subordinates', 'directs', 'squad', 'members', 'everyone'],
+  onboarding: ['onboarding', 'onboard', 'joiner', 'joiners', 'joinee', 'joinees', 'induction'],
+  exit: ['exit', 'exits', 'offboarding', 'offboard', 'resignation', 'resignations', 'resigned', 'resign', 'relieving', 'clearance', 'clearances', 'fnf', 'separation'],
+  appraisal: ['appraisal', 'appraisals', 'apprisal', 'review', 'reviews', 'rating', 'ratings', 'increment', 'hike'],
+  policy: ['policy', 'policies', 'guideline', 'guidelines', 'handbook', 'sop', 'sops', 'rulebook', 'rule', 'rules'],
+  accept: ['accept', 'accepted', 'acknowledge', 'acknowledged', 'sign', 'signed', 'unsigned', 'acceptance'],
+  update: ['update', 'updates', 'status', 'progress', 'latest', 'news', 'happening', 'going', 'where', 'track'],
+  me: ['me', 'my', 'mine', 'i', 'myself', 'im'],
+  today: ['today', 'tonight', 'now'],
+  tomorrow: ['tomorrow', 'tmrw', 'tmr'],
+  risk: ['risk', 'risks', 'risky', 'concern', 'concerns', 'issue', 'issues', 'problem', 'problems', 'escalate'],
+  load: ['workload', 'load', 'busy', 'busiest', 'overloaded', 'capacity', 'bandwidth'],
+  department: ['department', 'departments', 'dept', 'depts', 'division', 'divisions'],
+  insight: ['insight', 'insights', 'highlight', 'highlights', 'summary', 'summarize', 'summarise', 'overview', 'metrics', 'stats', 'statistics', 'analytics', 'performance', 'dashboard', 'snapshot'],
+  hello: ['hi', 'hello', 'hey', 'hola', 'namaste', 'greetings', 'yo'],
+  thanks: ['thanks', 'thx', 'ty', 'cheers', 'great', 'awesome', 'perfect', 'cool', 'nice', 'ok', 'okay'],
+  help: ['help', 'commands', 'options', 'capabilities', 'menu', 'guide'],
+  who: ['who', 'whom', 'whose', 'which'],
+  sales: ['sales', 'revenue', 'target', 'targets', 'kpi', 'kpis', 'renewal', 'renewals', 'deal', 'deals', 'pipeline', 'lead', 'leads', 'quota'],
+  support: ['support', 'ticket', 'tickets', 'sla', 'slas', 'csat', 'escalation', 'escalations', 'helpdesk'],
+  reminder: ['reminder', 'reminders', 'remind', 'alarm'],
+  completed: ['completed', 'complete', 'finished', 'closed', 'done', 'delivered', 'achieved'],
+};
+
+/** Pronouns that point back at the previous answer ("what's blocking it?"). */
+export const PRONOUNS = new Set(['it', 'its', 'this', 'that', 'them', 'those', 'same', 'there']);
+
+/** Words that never form part of a record name. */
+export const STOPWORDS = new Set([
+  'a', 'an', 'the', 'of', 'for', 'on', 'in', 'to', 'at', 'by', 'with', 'about', 'regarding', 're', 'and', 'or',
+  'is', 'are', 'was', 'were', 'be', 'been', 'am', 'do', 'does', 'did', 'has', 'have', 'had', 'can', 'could',
+  'would', 'should', 'will', 'shall', 'may', 'might', 'please', 'pls', 'plz', 'kindly', 'tell', 'show', 'give',
+  'get', 'list', 'find', 'see', 'check', 'let', 'know', 'want', 'need', 'any', 'all', 'some', 'what', 'whats',
+  'how', 'hows', 'when', 'why', 'there', 'here', 'quick', 'current', 'currently', 'us', 'we', 'our', 'you',
+  'your', 'his', 'her', 'their', 'them', 'they', 'he', 'she', 'it', 'its', 'this', 'that', 'these', 'those',
+  'up', 'so', 'far', 'yet', 'still', 'just', 'also', 'more', 'than', 'about', 'detail', 'details', 'info',
+  'information', 'whole', 'entire', 'from', 'into', 'over', 'per', 's', 'name', 'named', 'called',
+  'day', 'days', 'week', 'weeks', 'month', 'months', 'year', 'years', 'yesterday', 'morning', 'evening', 'pm', 'am',
+]);
+
+const WORDS = new Map();
+for (const [concept, words] of Object.entries(WORD_TABLE)) {
+  for (const w of words) if (!WORDS.has(w)) WORDS.set(w, concept);
+}
+
+/** Vocabulary words long enough to be worth typo-matching. */
+const FUZZY_CANDIDATES = [...WORDS.keys()].filter((w) => w.length >= 5);
+
+export function lookupWord(word) {
+  return WORDS.get(word);
+}
+
+export function fuzzyCandidates() {
+  return FUZZY_CANDIDATES;
+}
+
+export function isVocabularyWord(word) {
+  return WORDS.has(word);
+}
