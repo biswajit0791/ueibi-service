@@ -21,6 +21,10 @@ export const DEFAULT_12_EXIT_STEPS = [
     positionKey: 'REPORTING_MANAGER',
     assignedPosition: 'Reporting Manager',
     isRequired: true,
+    isSystemStep: true,
+    actionType: 'KT_PLAN',
+    fallbackRole: 'HR',
+    dependsOnTaskKeys: [],
   },
   {
     stepNumber: 2,
@@ -30,6 +34,10 @@ export const DEFAULT_12_EXIT_STEPS = [
     positionKey: 'REPORTING_MANAGER',
     assignedPosition: 'Reporting Manager',
     isRequired: true,
+    isSystemStep: true,
+    actionType: 'INLINE',
+    fallbackRole: 'HR',
+    dependsOnTaskKeys: ['KT_HANDOVER_PLAN'],
   },
   {
     stepNumber: 3,
@@ -39,6 +47,10 @@ export const DEFAULT_12_EXIT_STEPS = [
     positionKey: 'IT_DEPT',
     assignedPosition: 'IT Department',
     isRequired: true,
+    isSystemStep: true,
+    actionType: 'IT_CHECKLIST',
+    fallbackRole: 'HR',
+    dependsOnTaskKeys: [],
   },
   {
     stepNumber: 4,
@@ -48,6 +60,10 @@ export const DEFAULT_12_EXIT_STEPS = [
     positionKey: 'DEPARTMENT_HEAD',
     assignedPosition: 'Department / Project Head',
     isRequired: false,
+    isSystemStep: true,
+    actionType: 'INLINE',
+    fallbackRole: 'HR',
+    dependsOnTaskKeys: [],
   },
   {
     stepNumber: 5,
@@ -57,6 +73,10 @@ export const DEFAULT_12_EXIT_STEPS = [
     positionKey: 'HR',
     assignedPosition: 'HR',
     isRequired: false,
+    isSystemStep: true,
+    actionType: 'EXIT_INTERVIEW',
+    fallbackRole: 'HR',
+    dependsOnTaskKeys: [],
   },
   {
     stepNumber: 6,
@@ -66,6 +86,10 @@ export const DEFAULT_12_EXIT_STEPS = [
     positionKey: 'REPORTING_MANAGER',
     assignedPosition: 'Reporting Manager',
     isRequired: false,
+    isSystemStep: true,
+    actionType: 'MANAGER_FEEDBACK',
+    fallbackRole: 'HR',
+    dependsOnTaskKeys: [],
   },
   {
     stepNumber: 7,
@@ -75,6 +99,10 @@ export const DEFAULT_12_EXIT_STEPS = [
     positionKey: 'HR',
     assignedPosition: 'HR',
     isRequired: false,
+    isSystemStep: true,
+    actionType: 'HR_FEEDBACK',
+    fallbackRole: 'HR',
+    dependsOnTaskKeys: [],
   },
   {
     stepNumber: 8,
@@ -84,6 +112,10 @@ export const DEFAULT_12_EXIT_STEPS = [
     positionKey: 'HR',
     assignedPosition: 'HR',
     isRequired: true,
+    isSystemStep: true,
+    actionType: 'RELIEVING_LETTER',
+    fallbackRole: 'HR',
+    dependsOnTaskKeys: [],
   },
   {
     stepNumber: 9,
@@ -93,6 +125,10 @@ export const DEFAULT_12_EXIT_STEPS = [
     positionKey: 'HR',
     assignedPosition: 'HR',
     isRequired: true,
+    isSystemStep: true,
+    actionType: 'BLOCK_ACCESS',
+    fallbackRole: 'HR',
+    dependsOnTaskKeys: ['KT_HANDOVER_PLAN', 'KT_HANDOVER_APPROVE', 'IT_CLEARANCE'],
   },
   {
     stepNumber: 10,
@@ -102,6 +138,10 @@ export const DEFAULT_12_EXIT_STEPS = [
     positionKey: 'FINANCE',
     assignedPosition: 'Finance',
     isRequired: true,
+    isSystemStep: true,
+    actionType: 'SETTLEMENT',
+    fallbackRole: 'ADMIN',
+    dependsOnTaskKeys: [],
   },
   {
     stepNumber: 11,
@@ -111,6 +151,10 @@ export const DEFAULT_12_EXIT_STEPS = [
     positionKey: 'HR',
     assignedPosition: 'HR',
     isRequired: true,
+    isSystemStep: true,
+    actionType: 'FINAL_DOCUMENTS',
+    fallbackRole: 'HR',
+    dependsOnTaskKeys: ['CLEAR_DUES'],
   },
   {
     stepNumber: 12,
@@ -120,6 +164,10 @@ export const DEFAULT_12_EXIT_STEPS = [
     positionKey: 'HR',
     assignedPosition: 'HR',
     isRequired: true,
+    isSystemStep: true,
+    actionType: 'CLOSE_EXIT',
+    fallbackRole: 'HR',
+    dependsOnTaskKeys: [],
   },
 ];
 
@@ -127,6 +175,63 @@ const lower = (v) => String(v || '').trim().toLowerCase();
 
 function isItDeptName(name) {
   return /\bit\b|information\s*tech|tech\s*ops|infrastructure|helpdesk/i.test(String(name || ''));
+}
+
+function isAdminDeptName(name) {
+  return /\badmin\b|administration|facilit|workplace|office\s*ops/i.test(String(name || ''));
+}
+
+function isFinanceDeptName(name) {
+  return /finance|accounts|payroll/i.test(String(name || ''));
+}
+
+/**
+ * Ensures the tenant has OffboardingTaskTemplate rows seeded in DB.
+ * Idempotent and safe under concurrent calls.
+ */
+export async function ensureTenantOffboardingTemplates(tenantId, actor = null) {
+  const existing = await prisma.offboardingTaskTemplate.findMany({
+    where: { tenantId },
+    orderBy: { stepNumber: 'asc' },
+  });
+  if (existing.length > 0) return existing;
+
+  await prisma.offboardingTaskTemplate.createMany({
+    data: DEFAULT_12_EXIT_STEPS.map((s) => ({
+      tenantId,
+      stepNumber: s.stepNumber,
+      taskKey: s.taskKey,
+      title: s.title,
+      description: s.description,
+      positionKey: s.positionKey,
+      assignedDepartmentName: s.assignedPosition,
+      fallbackRole: s.fallbackRole || 'HR',
+      isRequired: s.isRequired,
+      isActive: true,
+      isSystemStep: true,
+      actionType: s.actionType,
+      dependsOnTaskKeys: s.dependsOnTaskKeys || [],
+    })),
+    skipDuplicates: true,
+  });
+
+  if (actor?.id) {
+    await prisma.offboardingConfigAuditLog.create({
+      data: {
+        tenantId,
+        action: 'SEEDED',
+        actorId: actor.id,
+        actorName: actor.name || actor.email || 'System',
+        actorRole: String(actor.role || 'HR'),
+        remarks: 'Initialized default 12-step offboarding workflow templates',
+      },
+    }).catch(() => null);
+  }
+
+  return prisma.offboardingTaskTemplate.findMany({
+    where: { tenantId },
+    orderBy: { stepNumber: 'asc' },
+  });
 }
 
 function formatUserOption(u) {
@@ -148,7 +253,7 @@ function formatUserOption(u) {
  * Never silently assigns a random employee when a required head/manager is missing.
  */
 export async function resolveHierarchyOptionsForExit(tenantId, employeeId) {
-  const [employee, departments, activeUsers, settings] = await Promise.all([
+  const [employee, departments, activeUsers, settings, taskTemplates] = await Promise.all([
     prisma.tenantUser.findFirst({
       where: { id: employeeId, tenantId, isDeleted: false },
       select: {
@@ -189,6 +294,7 @@ export async function resolveHierarchyOptionsForExit(tenantId, employeeId) {
     prisma.$queryRaw`SELECT "offboardingConfig" AS "offboardingConfig" FROM tenant_settings WHERE "tenantId" = ${tenantId} LIMIT 1`
       .then((rows) => rows[0] || null)
       .catch(() => null),
+    ensureTenantOffboardingTemplates(tenantId),
   ]);
 
   if (!employee) {
@@ -252,16 +358,54 @@ export async function resolveHierarchyOptionsForExit(tenantId, employeeId) {
   const hrCandidates = hrPrimary.length > 0 ? hrPrimary : hrOversight;
   const hrDefault = hrCandidates[0] || null;
 
-  // 5. Finance Users (role === FINANCE first, then SUPER_ADMIN/CMD/ADMIN oversight excluding self)
-  const financePrimary = activeUsers.filter((u) => u.id !== employee.id && (configuredFinanceOwnerIds.includes(u.id) || u.role === 'FINANCE'));
-  const financeCandidates = financePrimary.length > 0 ? financePrimary : hrOversight;
-  const financeDefault = financePrimary[0] || null;
-  if (!financeDefault) {
+  // Dynamic IT fallback when IT department does not exist: HR -> ADMIN -> SUPER_ADMIN -> CMD
+  const itResolvedOwner = itDefaultOwner || hrDefault || null;
+  if (!itDefaultOwner && itResolvedOwner) {
+    warnings[warnings.length - 1] = {
+      positionKey: 'IT_DEPT',
+      message: `IT Department not configured — IT tasks dynamically routed to ${itResolvedOwner.name} (${itResolvedOwner.role}) as fallback.`,
+    };
+  }
+
+  // 3b. Admin / Facilities Department Head & Members (falls back dynamically to HR/Admin if absent)
+  const adminDept = (configuredDepartmentIds.ADMIN && departments.find((d) => d.id === configuredDepartmentIds.ADMIN))
+    || departments.find((d) => isAdminDeptName(d.name))
+    || null;
+  const adminHead = adminDept?.headId && adminDept.headId !== employee.id ? userById.get(adminDept.headId) || null : null;
+  const adminSubHead = adminDept?.alternateHeadId && adminDept.alternateHeadId !== employee.id
+    ? userById.get(adminDept.alternateHeadId) || null
+    : null;
+  const adminMembers = activeUsers.filter(
+    (u) => u.id !== employee.id && (adminDept ? (u.departmentId === adminDept.id || lower(u.department) === lower(adminDept.name)) : isAdminDeptName(u.department))
+  );
+  const adminResolvedOwner = adminHead || adminSubHead || adminMembers[0] || hrDefault || null;
+
+  // 5. Finance Users (role === FINANCE or Finance department first, then ADMIN/SUPER_ADMIN/CMD/HR fallback)
+  const finDept = (configuredDepartmentIds.FINANCE && departments.find((d) => d.id === configuredDepartmentIds.FINANCE))
+    || departments.find((d) => isFinanceDeptName(d.name))
+    || null;
+  const financePrimary = activeUsers.filter(
+    (u) => u.id !== employee.id && (configuredFinanceOwnerIds.includes(u.id) || u.role === 'FINANCE' || (finDept && u.departmentId === finDept.id))
+  );
+  const financeCandidates = financePrimary.length > 0 ? financePrimary : [...hrOversight, ...hrPrimary];
+  const financeDefault = financePrimary[0] || financeCandidates[0] || null;
+  if (financePrimary.length === 0) {
     warnings.push({
       positionKey: 'FINANCE',
-      message: 'No Finance user is configured for this tenant. Assign a Finance owner before final clearance.',
+      message: financeDefault
+        ? `Finance department/role not found — Clear Dues routed to ${financeDefault.name} (${financeDefault.role}) as authorized fallback.`
+        : 'No Finance user is configured for this tenant. Assign a Finance owner before final clearance.',
     });
   }
+
+  const resolveFallbackUser = (fallbackRole = 'HR', fallbackUserId = null) => {
+    if (fallbackUserId && userById.has(fallbackUserId) && fallbackUserId !== employee.id) {
+      return userById.get(fallbackUserId);
+    }
+    const desired = String(fallbackRole || 'HR').toUpperCase();
+    const direct = activeUsers.find((u) => u.id !== employee.id && u.role === desired);
+    return direct || hrDefault || hrOversight[0] || null;
+  };
 
   // Build position catalog for the UI "Assigned To" dropdown
   const positions = [
@@ -278,15 +422,30 @@ export async function resolveHierarchyOptionsForExit(tenantId, employeeId) {
     },
     {
       positionKey: 'IT_DEPT',
-      label: 'IT Department',
+      label: itDept ? itDept.name : 'IT Department (HR Fallback)',
       departmentId: itDept?.id || null,
-      departmentName: itDept?.name || 'IT',
-      defaultOwner: formatUserOption(itDefaultOwner),
-      approvalAuthority: formatUserOption(itHead || itSubHead || itDefaultOwner),
+      departmentName: itDept?.name || (hrDefault ? 'HR (IT Fallback)' : 'IT'),
+      defaultOwner: formatUserOption(itResolvedOwner),
+      approvalAuthority: formatUserOption(itHead || itSubHead || itResolvedOwner),
       eligibleOwners: [
         ...(itHead ? [formatUserOption(itHead)] : []),
         ...(itSubHead && itSubHead.id !== itHead?.id ? [formatUserOption(itSubHead)] : []),
         ...itMembers.filter((u) => u.id !== itHead?.id && u.id !== itSubHead?.id).map(formatUserOption),
+        ...(itMembers.length === 0 && !itHead ? hrCandidates.map(formatUserOption) : []),
+      ],
+    },
+    {
+      positionKey: 'ADMIN_DEPT',
+      label: adminDept ? adminDept.name : 'Admin / Facilities (HR Fallback)',
+      departmentId: adminDept?.id || null,
+      departmentName: adminDept?.name || (hrDefault ? 'HR (Admin Fallback)' : 'Admin'),
+      defaultOwner: formatUserOption(adminResolvedOwner),
+      approvalAuthority: formatUserOption(adminHead || adminSubHead || adminResolvedOwner),
+      eligibleOwners: [
+        ...(adminHead ? [formatUserOption(adminHead)] : []),
+        ...(adminSubHead && adminSubHead.id !== adminHead?.id ? [formatUserOption(adminSubHead)] : []),
+        ...adminMembers.filter((u) => u.id !== adminHead?.id && u.id !== adminSubHead?.id).map(formatUserOption),
+        ...(adminMembers.length === 0 && !adminHead ? hrCandidates.map(formatUserOption) : []),
       ],
     },
     {
@@ -355,26 +514,64 @@ export async function resolveHierarchyOptionsForExit(tenantId, employeeId) {
     };
   });
 
-  const posMap = new Map(positions.map((p) => [p.positionKey, p]));
+  const allPositions = [...positions, ...departmentPositions];
+  const posMap = new Map(allPositions.map((p) => [p.positionKey, p]));
 
-  const defaultTasks = DEFAULT_12_EXIT_STEPS.map((step) => {
-    const pos = posMap.get(step.positionKey);
+  const activeTemplates = (taskTemplates || []).filter((t) => t.isActive !== false);
+  const defaultTasks = activeTemplates.map((tpl) => {
+    const pos =
+      (tpl.assignedDepartmentId && posMap.get(`DEPT:${tpl.assignedDepartmentId}`)) ||
+      posMap.get(tpl.positionKey);
+
+    let owner = pos?.defaultOwner || null;
+    // Apply optional role/designation filter if configured on template
+    if (tpl.designationFilter || tpl.assignedRole) {
+      const roleFilter = String(tpl.assignedRole || '').toUpperCase();
+      const desigFilter = lower(tpl.designationFilter);
+      const pool = pos?.eligibleOwners?.length > 0 ? pos.eligibleOwners : activeUsers.filter((u) => u.id !== employee.id);
+      const matched = pool.find((u) => {
+        if (roleFilter && String(u.role || '').toUpperCase() !== roleFilter) return false;
+        if (desigFilter && !lower(u.designation).includes(desigFilter)) return false;
+        return true;
+      });
+      if (matched) owner = formatUserOption(matched);
+    }
+
+    // Never leave a mandatory task unassigned if an authorized fallback exists
+    if (!owner && tpl.isRequired) {
+      owner = formatUserOption(resolveFallbackUser(tpl.fallbackRole, tpl.fallbackUserId));
+    }
+
     return {
-      ...step,
-      assignedDepartmentId: pos?.departmentId || null,
-      assignedDepartmentName: pos?.departmentName || null,
-      assignedOwnerId: pos?.defaultOwner?.id || null,
-      assignedOwnerName: pos?.defaultOwner?.name || null,
-      approvalAuthorityId: pos?.approvalAuthority?.id || null,
-      approvalAuthorityName: pos?.approvalAuthority?.name || null,
+      stepNumber: tpl.stepNumber,
+      taskKey: tpl.taskKey,
+      title: tpl.title,
+      description: tpl.description || '',
+      positionKey: tpl.assignedDepartmentId ? `DEPT:${tpl.assignedDepartmentId}` : tpl.positionKey,
+      assignedPosition: pos?.label || tpl.assignedDepartmentName || tpl.positionKey,
+      assignedDepartmentId: tpl.assignedDepartmentId || pos?.departmentId || null,
+      assignedDepartmentName: tpl.assignedDepartmentName || pos?.departmentName || null,
+      assignedOwnerId: owner?.id || null,
+      assignedOwnerName: owner?.name || null,
+      approvalAuthorityId: pos?.approvalAuthority?.id || owner?.id || null,
+      approvalAuthorityName: pos?.approvalAuthority?.name || owner?.name || null,
+      isRequired: tpl.isRequired !== false,
+      actionType: tpl.actionType || 'INLINE',
+      allowedActionRoles: tpl.allowedActionRoles || null,
+      dependsOnTaskKeys: Array.isArray(tpl.dependsOnTaskKeys) ? tpl.dependsOnTaskKeys : [],
     };
   });
 
   return {
     employee: formatUserOption(employee),
-    positions: [...positions, ...departmentPositions],
+    positions: allPositions,
     allEligibleUsers: activeUsers.filter((u) => u.id !== employee.id).map(formatUserOption),
     defaultTasks,
+    departmentsSummary: {
+      hasItDept: Boolean(itDept),
+      hasAdminDept: Boolean(adminDept),
+      hasFinanceDept: Boolean(finDept || financePrimary.length > 0),
+    },
     warnings,
   };
 }
@@ -404,11 +601,22 @@ export function canActorActOnExitTask(actor, exitDetails, task) {
   const isOwner = task.assignedOwnerId && task.assignedOwnerId === actor.id;
   const isApprover = task.approvalAuthorityId && task.approvalAuthorityId === actor.id;
   const isFinance = role === 'FINANCE' && task.taskKey === 'CLEAR_DUES';
+  const allowedConfigured = Array.isArray(task.allowedActionRoles) && task.allowedActionRoles.length > 0
+    ? task.allowedActionRoles.map((r) => String(r).toUpperCase()).includes(role)
+    : false;
 
-  if (isOwner || isApprover || isFinance || isLeadership) {
+  if (isOwner || isApprover || isFinance || isLeadership || allowedConfigured) {
     return {
       allowed: true,
-      actingAs: isOwner ? 'OWNER' : isApprover ? 'APPROVAL_AUTHORITY' : isFinance ? 'FINANCE' : 'OVERSIGHT',
+      actingAs: isOwner
+        ? 'OWNER'
+        : isApprover
+          ? 'APPROVAL_AUTHORITY'
+          : isFinance
+            ? 'FINANCE'
+            : allowedConfigured
+              ? 'CONFIGURED_ROLE'
+              : 'OVERSIGHT',
     };
   }
 

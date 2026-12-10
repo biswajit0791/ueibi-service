@@ -4504,6 +4504,9 @@ model ExitTask {
   approvalAuthorityId   String?
   approvalAuthorityName String?
   isRequired            Boolean     @default(true)
+  actionType            String?
+  allowedActionRoles    Json?
+  dependsOnTaskKeys     Json?
   status                String      @default("PENDING") // PENDING | IN_PROGRESS | COMPLETED | REJECTED
   remarks               String?     @db.Text
   attachments           Json?
@@ -4673,4 +4676,50 @@ model ExitSettlement {
 
   @@index([tenantId, financeStatus])
   @@map("exit_settlements")
+}
+
+model OffboardingTaskTemplate {
+  id                     String   @id @default(cuid())
+  tenantId               String
+  stepNumber             Int
+  taskKey                String
+  title                  String
+  description            String?  @db.Text
+  positionKey            String   @default("HR") // REPORTING_MANAGER | IT_DEPT | DEPARTMENT_HEAD | ADMIN_DEPT | HR | FINANCE | CUSTOM_DEPT
+  assignedDepartmentId   String?
+  assignedDepartmentName String?
+  assignedRole           String?
+  designationFilter      String?
+  fallbackRole           String   @default("HR") // HR | ADMIN | SUPER_ADMIN | CMD
+  fallbackUserId         String?
+  isRequired             Boolean  @default(true)
+  isActive               Boolean  @default(true)
+  isSystemStep           Boolean  @default(false)
+  actionType             String?  // KT_PLAN | IT_CHECKLIST | EXIT_INTERVIEW | MANAGER_FEEDBACK | HR_FEEDBACK | RELIEVING_LETTER | BLOCK_ACCESS | SETTLEMENT | FINAL_DOCUMENTS | CLOSE_EXIT | INLINE
+  allowedActionRoles     Json?
+  dependsOnTaskKeys      Json?
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  @@unique([tenantId, taskKey])
+  @@index([tenantId, isActive, stepNumber])
+  @@map("offboarding_task_templates")
+}
+
+model OffboardingConfigAuditLog {
+  id            String   @id @default(cuid())
+  tenantId      String
+  templateId    String?
+  taskKey       String?
+  action        String   // SEEDED | CREATED | UPDATED | TOGGLED | REORDERED | DELETED
+  actorId       String
+  actorName     String
+  actorRole     String
+  previousValue Json?
+  newValue      Json?
+  remarks       String?  @db.Text
+  createdAt     DateTime @default(now())
+
+  @@index([tenantId, createdAt])
+  @@map("offboarding_config_audit_logs")
 }

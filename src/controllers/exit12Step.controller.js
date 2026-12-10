@@ -192,7 +192,7 @@ async function generateDocumentUrlFromTemplate({
  */
 async function ensure12TasksForExit(exit) {
   if (exit?.exitStatus === 'COMPLETED') return exit;
-  if (!exit || (exit.tasks && exit.tasks.length >= 12)) return exit;
+  if (!exit || (exit.tasks && exit.tasks.length > 0)) return exit;
   const hierarchy = await resolveHierarchyOptionsForExit(exit.tenantId, exit.userId).catch(() => null);
   const defaults = hierarchy?.defaultTasks || DEFAULT_12_EXIT_STEPS;
   const existingKeys = new Set((exit.tasks || []).map((t) => t.taskKey));
@@ -466,6 +466,9 @@ export async function initiate12StepExit(req, res, next) {
         approvalAuthorityId: approverId || null,
         approvalAuthorityName: approverId ? (userNameById.get(approverId) || ov.approvalAuthorityName || def.approvalAuthorityName) : null,
         isRequired: ov.isRequired !== undefined ? Boolean(ov.isRequired) : isOptionalInUnplanned,
+        actionType: def.actionType || 'INLINE',
+        allowedActionRoles: def.allowedActionRoles ?? undefined,
+        dependsOnTaskKeys: Array.isArray(def.dependsOnTaskKeys) ? def.dependsOnTaskKeys : undefined,
         dueDate: ov.dueDate ? new Date(ov.dueDate) : lwdDate,
       };
     });
@@ -656,7 +659,24 @@ export async function updateExitTask(req, res, next) {
       return res.status(400).json({ error: `Invalid task status '${status}'` });
     }
 
-    if (nextStatus === 'COMPLETED' && status && !['KT_HANDOVER_APPROVE', 'PROJECT_HEAD_CLEARANCE'].includes(task.taskKey)) return res.status(409).json({ error: 'Complete the underlying operation to finish this task' });
+    const isInlineTask =
+      task.actionType === 'INLINE' ||
+      ['KT_HANDOVER_APPROVE', 'PROJECT_HEAD_CLEARANCE'].includes(task.taskKey);
+    if (nextStatus === 'COMPLETED' && status && !isInlineTask) {
+      return res.status(409).json({ error: 'Complete the underlying operation to finish this task' });
+    }
+    if (status && nextStatus === 'COMPLETED' && Array.isArray(task.dependsOnTaskKeys) && task.dependsOnTaskKeys.length > 0) {
+      const siblingTasks = await prisma.exitTask.findMany({
+        where: { exitId, tenantId: req.tenantId, taskKey: { in: task.dependsOnTaskKeys } },
+        select: { taskKey: true, title: true, status: true },
+      });
+      const pendingDeps = siblingTasks.filter((d) => d.status !== 'COMPLETED');
+      if (pendingDeps.length > 0) {
+        return res.status(400).json({
+          error: `Complete prerequisite task(s) first: ${pendingDeps.map((d) => d.title).join(', ')}`,
+        });
+      }
+    }
     if (status && nextStatus === 'COMPLETED' && task.taskKey === 'KT_HANDOVER_APPROVE') {
       const items = await prisma.exitHandoverItem.findMany({ where: { exitId, tenantId: req.tenantId }, select: { status: true } });
       if (!items.length || items.some(item => item.status !== 'COMPLETED')) return res.status(409).json({ error: 'Complete the handover items before approval' });
