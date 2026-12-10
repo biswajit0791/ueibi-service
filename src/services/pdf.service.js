@@ -5,6 +5,7 @@
  */
 import PDFDocument from 'pdfkit';
 import crypto from 'node:crypto';
+import { getCachedPlatformBranding } from './platformBranding.service.js';
 import { storageService } from './storage/storage.service.js';
 import { sanitizePathSegment } from './storage/storageKeys.js';
 
@@ -499,12 +500,13 @@ export async function generateReferenceCheckProfile(data) {
   const fileName = `refcheck_${data.employeeId || 'emp'}_${Date.now()}.pdf`;
   const doc = new PDFDocument({ size: 'A4', margin: 50 });
 
+    const pb = getCachedPlatformBranding();
     // ── Header Banner ──
     doc
       .fontSize(18)
       .font('Helvetica-Bold')
-      .fillColor('#1e1b4b')
-      .text(data.companyName || 'UEIBI Organization', { align: 'center' })
+      .fillColor('#05143F')
+      .text(data.companyName || `${pb.platformName || 'Karyam'} Organization`, { align: 'center' })
       .moveDown(0.2);
 
     doc
@@ -522,7 +524,7 @@ export async function generateReferenceCheckProfile(data) {
 
     // Top dividing line
     doc
-      .strokeColor('#4f46e5')
+      .strokeColor(pb.primaryColor || '#054CAE')
       .lineWidth(2)
       .moveTo(50, doc.y)
       .lineTo(545, doc.y)
@@ -689,7 +691,7 @@ export async function generateReferenceCheckProfile(data) {
       .fillColor('#9ca3af')
       .text(
         'CONFIDENTIAL: This reference check dossier contains verified employment history generated for reference verification or attachment to new employer records. ' +
-        'Digitally authenticated via UEIBI HR Platform. No physical signature required.',
+        `Digitally authenticated via ${pb.platformName || 'Karyam'} HR Platform. No physical signature required.`,
         { align: 'center', lineGap: 2 }
       );
 
