@@ -6,6 +6,10 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { env } from './config/env.js';
 import { prisma } from './lib/prisma.js';
+import { getPlatformBranding } from './services/platformBranding.service.js';
+
+// Warm platform branding cache on startup (non-blocking)
+getPlatformBranding().catch(() => {});
 import healthRoutes from './routes/health.routes.js';
 import registrationRoutes from './routes/registration.routes.js';
 import financeRoutes from './routes/finance.routes.js';
