@@ -1,7 +1,6 @@
 import { Router } from 'express';
 import multer from 'multer';
 import path from 'node:path';
-import fs from 'node:fs';
 import {
   getMyPolicies,
   getMyPolicyById,
@@ -40,22 +39,10 @@ import { uploadRateLimiter } from '../middleware/rateLimit.js';
 
 const router = Router();
 
-const uploadsDir = path.resolve(process.cwd(), process.env.UPLOAD_DIR || './uploads');
-if (!fs.existsSync(uploadsDir)) {
-  fs.mkdirSync(uploadsDir, { recursive: true });
-}
-
 const POLICY_ALLOWED_EXTS = new Set(['.pdf', '.docx']);
 
 const policyAttachmentUpload = multer({
-  storage: multer.diskStorage({
-    destination: (_req, _file, cb) => cb(null, uploadsDir),
-    filename: (_req, file, cb) => {
-      const ext = path.extname(file.originalname).toLowerCase();
-      const suffix = `policy-${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-      cb(null, `${suffix}${ext}`);
-    },
-  }),
+  storage: multer.memoryStorage(),
   limits: { fileSize: 25 * 1024 * 1024 }, // Max 25 MB
   fileFilter: (_req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();

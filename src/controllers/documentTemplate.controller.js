@@ -538,6 +538,7 @@ export async function generateDocument(req, res, next) {
       tokenValues,
       manualOverrides: safeOverrides,
       fileNamePrefix: normalizedDocType.toLowerCase().replace(/_letter|_certificate/g, ''),
+      tenantId: req.tenantId,
     });
 
     // 4. Save GeneratedDocument record in DB for complete audit trail

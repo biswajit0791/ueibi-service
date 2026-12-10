@@ -9,16 +9,9 @@
 import Mustache from 'mustache';
 import sanitizeHtmlLib from 'sanitize-html';
 import PDFDocument from 'pdfkit';
-import fs from 'node:fs';
-import path from 'node:path';
 import crypto from 'node:crypto';
-
-const uploadsDir = path.resolve(process.env.UPLOAD_DIR || './uploads');
-const docsDir = path.join(uploadsDir, 'certificates');
-
-if (!fs.existsSync(docsDir)) {
-  fs.mkdirSync(docsDir, { recursive: true });
-}
+import { storageService } from './storage/storage.service.js';
+import { sanitizePathSegment } from './storage/storageKeys.js';
 
 /**
  * Sanitizer config that permits rich document formatting, styles,
@@ -312,6 +305,7 @@ export async function renderDocumentPdf({
   tokenValues = {},
   manualOverrides = {},
   fileNamePrefix = 'doc',
+  tenantId = null,
 }) {
   const { renderedHeader, renderedBody, renderedFooter, fullHtml, view } =
     renderDocumentHtml({ template, tokenValues, manualOverrides });
@@ -319,24 +313,26 @@ export async function renderDocumentPdf({
   const randomSuffix = crypto.randomBytes(4).toString('hex');
   const safePrefix = String(fileNamePrefix || 'doc').toLowerCase().replace(/[^a-z0-9_-]/g, '_');
   const fileName = `${safePrefix}_${view.employeeId || 'emp'}_${randomSuffix}.pdf`;
-  const filePath = path.join(docsDir, fileName);
 
   const layout = template.layoutSettings || {};
   const marginSize = layout.pageMargin ? Number(layout.pageMargin) * 2.83465 : 54; // convert mm to pt approx
 
-  return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({
-      size: layout.paperSize || 'A4',
-      margin: marginSize,
-      info: {
-        Title: `${template.name || 'Document'} - ${view.employeeName || ''}`,
-        Author: view.companyName || 'UEIBI',
-        Subject: template.documentType || 'Official Certificate',
-      },
-    });
+  const doc = new PDFDocument({
+    size: layout.paperSize || 'A4',
+    margin: marginSize,
+    info: {
+      Title: `${template.name || 'Document'} - ${view.employeeName || ''}`,
+      Author: view.companyName || 'UEIBI',
+      Subject: template.documentType || 'Official Certificate',
+    },
+  });
 
-    const stream = fs.createWriteStream(filePath);
-    doc.pipe(stream);
+  const bufferPromise = new Promise((resolve, reject) => {
+    const chunks = [];
+    doc.on('data', (chunk) => chunks.push(chunk));
+    doc.on('end', () => resolve(Buffer.concat(chunks)));
+    doc.on('error', reject);
+  });
 
     // Optional Watermark
     if (layout.showWatermark && (layout.watermarkText || view.companyName)) {
@@ -464,18 +460,25 @@ export async function renderDocumentPdf({
 
     doc.end();
 
-    stream.on('finish', () => {
-      const stats = fs.statSync(filePath);
-      resolve({
-        fileName,
-        fileUrl: `/uploads/certificates/${fileName}`,
-        filePath,
-        fileSize: stats.size,
-        fullHtml,
-        view,
-      });
+    const buffer = await bufferPromise;
+    const resolvedTenant = (tenantId || template?.tenantId)
+      ? sanitizePathSegment(tenantId || template.tenantId)
+      : null;
+    const key = resolvedTenant
+      ? `tenants/${resolvedTenant}/documents/certificates/${fileName}`
+      : `certificates/${fileName}`;
+    const stored = await storageService.putObject({
+      key,
+      buffer,
+      contentType: 'application/pdf',
     });
 
-    stream.on('error', reject);
-  });
+    return {
+      fileName,
+      fileUrl: stored.url,
+      storageKey: stored.storageKey,
+      fileSize: buffer.length,
+      fullHtml,
+      view,
+    };
 }

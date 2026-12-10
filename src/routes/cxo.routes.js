@@ -1,7 +1,6 @@
 import { Router } from 'express';
 import multer from 'multer';
 import path from 'node:path';
-import fs from 'node:fs';
 import cxoController from '../controllers/cxo.controller.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requireTenant } from '../middleware/tenantScope.js';
@@ -10,25 +9,13 @@ import { uploadRateLimiter } from '../middleware/rateLimit.js';
 
 const router = Router();
 
-const uploadsDir = path.resolve(process.cwd(), process.env.UPLOAD_DIR || './uploads');
-if (!fs.existsSync(uploadsDir)) {
-  fs.mkdirSync(uploadsDir, { recursive: true });
-}
-
 const CXO_ALLOWED_EXTS = new Set([
   '.pdf', '.ppt', '.pptx', '.doc', '.docx', '.xls', '.xlsx',
   '.png', '.jpg', '.jpeg', '.webp', '.txt', '.csv',
 ]);
 
 const cxoUpload = multer({
-  storage: multer.diskStorage({
-    destination: (_req, _file, cb) => cb(null, uploadsDir),
-    filename: (_req, file, cb) => {
-      const ext = path.extname(file.originalname).toLowerCase();
-      const suffix = `cxo-${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-      cb(null, `${suffix}${ext}`);
-    },
-  }),
+  storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024 }, // Max 10 MB
   fileFilter: (_req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();

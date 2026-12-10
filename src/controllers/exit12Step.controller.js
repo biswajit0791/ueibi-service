@@ -172,6 +172,7 @@ async function generateDocumentUrlFromTemplate({
         tokenValues: resolvedTokens,
         manualOverrides: {},
         fileNamePrefix,
+        tenantId,
       });
       if (rendered?.fileUrl) return rendered.fileUrl;
     }
@@ -1685,7 +1686,7 @@ export async function sendRelievingLetter12Step(req, res, next) {
     const toEmail = recipientEmail || exit.user?.personalEmail || exit.user?.email;
     const step8 = exit.tasks.find((t) => t.taskKey === 'RELIEVING_LETTER');
 
-    const attachments = buildAttachments(
+    const attachments = await buildAttachments(
       letterUrl ? [{ url: letterUrl, filename: letterName }] : []
     );
     if (attachments.length === 0) {
@@ -1862,6 +1863,7 @@ export async function sendFinalDocuments12Step(req, res, next) {
         tokenValues: {},
         manualOverrides: {},
         fileNamePrefix: 'fnf_statement',
+        tenantId: req.tenantId,
       }).catch(() => null);
       if (renderedFnf?.fileUrl) fnfUrl = renderedFnf.fileUrl;
     }
@@ -1884,7 +1886,7 @@ export async function sendFinalDocuments12Step(req, res, next) {
         filename: customFnfName || `FNF_Statement_${safeEmpName}.pdf`,
       });
     }
-    const attachments = buildAttachments(candidateFiles);
+    const attachments = await buildAttachments(candidateFiles);
     if (attachments.length !== 2) {
       return res.status(400).json({
         error: 'Experience Letter and F&F Statement PDF files could not be generated or located on disk. Email was not sent.',

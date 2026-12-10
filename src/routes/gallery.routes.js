@@ -1,8 +1,6 @@
 import { Router } from 'express';
 import multer from 'multer';
 import path from 'node:path';
-import fs from 'node:fs';
-import crypto from 'node:crypto';
 import { requireAuth } from '../middleware/auth.js';
 import { requireTenant } from '../middleware/tenantScope.js';
 import {
@@ -19,13 +17,6 @@ import {
 } from '../controllers/gallery.controller.js';
 
 const router = Router();
-
-// Corporate Gallery local storage directory: uploads/corporate-gallery
-const uploadsBaseDir = path.resolve(process.env.UPLOAD_DIR || './uploads');
-const corporateGalleryDir = path.join(uploadsBaseDir, 'corporate-gallery');
-if (!fs.existsSync(corporateGalleryDir)) {
-  fs.mkdirSync(corporateGalleryDir, { recursive: true });
-}
 
 const ALLOWED_MIME_TYPES = new Set([
   'image/jpeg',
@@ -44,18 +35,8 @@ const ALLOWED_EXTENSIONS = new Set([
   '.svg',
 ]);
 
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => cb(null, corporateGalleryDir),
-  filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
-    const safeExt = ALLOWED_EXTENSIONS.has(ext) ? ext : '.jpg';
-    const uniqueSuffix = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
-    cb(null, `gallery-${uniqueSuffix}${safeExt}`);
-  },
-});
-
 const upload = multer({
-  storage,
+  storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024 }, // 10MB
   fileFilter: (req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();

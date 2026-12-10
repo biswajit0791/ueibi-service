@@ -1,6 +1,7 @@
 import path from 'node:path';
-import fs from 'node:fs';
 import { prisma } from '../lib/prisma.js';
+import { storageService } from '../services/storage/storage.service.js';
+import { extractStorageKey } from '../services/storage/storageKeys.js';
 import {
   createGoalSchema,
   updateGoalSchema,
@@ -38,7 +39,7 @@ const ALLOWED_GOAL_ATTACHMENT_EXTENSIONS = new Set([
 ]);
 const MAX_TOTAL_ATTACHMENT_SIZE = 25 * 1024 * 1024; // 25 MB
 
-function validateGoalAttachments(attachments) {
+async function validateGoalAttachments(attachments) {
   if (!attachments || !Array.isArray(attachments) || attachments.length === 0) {
     return null;
   }
@@ -52,16 +53,16 @@ function validateGoalAttachments(attachments) {
     }
   }
 
-  // 2. Validate total size of physical attachment files in upload directory if present
-  const uploadDir = path.resolve(process.env.UPLOAD_DIR || './uploads');
+  // 2. Validate total size of attachment files in storage (S3 or local)
   let totalBytes = 0;
   for (const att of attachments) {
     if (typeof att !== 'string') continue;
-    const baseName = path.basename(att);
-    const fullPath = path.join(uploadDir, baseName);
+    const key = extractStorageKey(att) || path.basename(att);
+    if (!key) continue;
     try {
-      if (fs.existsSync(fullPath)) {
-        totalBytes += fs.statSync(fullPath).size;
+      const meta = await storageService.head(key);
+      if (meta.exists && typeof meta.contentLength === 'number') {
+        totalBytes += meta.contentLength;
       }
     } catch {
       // ignore stat errors
@@ -409,7 +410,7 @@ export async function createGoal(req, res, next) {
       return res.status(400).json({ error: 'Goal title is required' });
     }
 
-    const attachmentError = validateGoalAttachments(attachments);
+    const attachmentError = await validateGoalAttachments(attachments);
     if (attachmentError) {
       return res.status(400).json({ error: attachmentError });
     }
@@ -1330,7 +1331,7 @@ export async function updateGoal(req, res, next) {
     }
 
     if (safeData.attachments) {
-      const attachmentError = validateGoalAttachments(safeData.attachments);
+      const attachmentError = await validateGoalAttachments(safeData.attachments);
       if (attachmentError) {
         return res.status(400).json({ error: attachmentError });
       }

@@ -1,5 +1,7 @@
 import cxoService from '../services/cxo.service.js';
 import { syncCxoLeadershipRoom } from '../lib/socket.js';
+import { storageService } from '../services/storage/storage.service.js';
+import { buildUniqueFilename, sanitizePathSegment } from '../services/storage/storageKeys.js';
 import {
   grantCapability,
   revokeCapability,
@@ -43,14 +45,23 @@ export class CxoController {
       if (!req.file) {
         return res.status(400).json({ success: false, error: 'No attachment file uploaded' });
       }
+      const tenantId = req.tenantId || req.user?.tenantId;
+      const storedName = buildUniqueFilename(req.file.originalname, 'cxo');
+      const key = `tenants/${sanitizePathSegment(tenantId)}/cxo/${storedName}`;
+      const stored = await storageService.putObject({
+        key,
+        buffer: req.file.buffer,
+        contentType: req.file.mimetype || 'application/octet-stream',
+      });
       const id = `att-${Date.now()}-${Math.round(Math.random() * 1e6)}`;
       return res.status(201).json({
         success: true,
         attachment: {
           id,
-          fileName: req.file.filename,
+          fileName: storedName,
           originalName: req.file.originalname,
-          fileUrl: `/api/uploads/${req.file.filename}`,
+          fileUrl: stored.url,
+          storageKey: stored.storageKey,
           mimeType: req.file.mimetype,
           size: req.file.size,
         },
@@ -70,8 +81,13 @@ export class CxoController {
         attachmentId: parsed.data.attachmentId,
       });
 
+      const encodedName = encodeURIComponent(resolved.originalName);
       res.setHeader('Content-Type', resolved.mimeType);
-      return res.download(resolved.filePath, resolved.originalName);
+      res.setHeader('Content-Disposition', `attachment; filename="${encodedName}"; filename*=UTF-8''${encodedName}`);
+      if (typeof resolved.contentLength === 'number') {
+        res.setHeader('Content-Length', resolved.contentLength);
+      }
+      return resolved.stream.pipe(res);
     } catch (err) { fail(res, err); }
   }
 

@@ -18,6 +18,8 @@ import { renderOtpEmail } from '../lib/emailTemplates.js';
 import { sendRegistrationPaymentEmail, reissueAndSendPaymentLink } from '../lib/paymentActivationMail.js';
 import { syncRegistrationMetadata } from '../lib/companyBillingMetadata.js';
 import { computePricing, couponValidationError } from '../lib/pricing.js';
+import { storageService } from '../services/storage/storage.service.js';
+import { buildUniqueFilename } from '../services/storage/storageKeys.js';
 import { getRegistrationConfig } from '../services/registrationConfig.service.js';
 import { computeRegistrationPricing, calculateLicenceBreakdown } from '../services/licenceCalculation.service.js';
 import {
@@ -1746,11 +1748,19 @@ export async function uploadRegistrationLogo(req, res, next) {
       return res.status(400).json({ error: 'No logo file provided' });
     }
 
-    const fileUrl = `/api/uploads/${req.file.filename}`;
+    const storedName = buildUniqueFilename(req.file.originalname, 'logo');
+    const key = `public/registrations/logos/${storedName}`;
+    const stored = await storageService.putObject({
+      key,
+      buffer: req.file.buffer,
+      contentType: req.file.mimetype || 'application/octet-stream',
+    });
+
     res.json({
       message: 'Logo uploaded successfully',
-      url: fileUrl,
-      fileName: req.file.filename,
+      url: stored.url,
+      fileName: storedName,
+      storageKey: stored.storageKey,
     });
   } catch (err) {
     if (err?.code === 'P2002') {
@@ -1779,11 +1789,19 @@ export async function uploadChequeProof(req, res, next) {
       return res.status(400).json({ error: 'No cheque document file provided' });
     }
 
-    const fileUrl = `/api/uploads/${req.file.filename}`;
+    const storedName = buildUniqueFilename(req.file.originalname, 'cheque');
+    const key = `public/registrations/cheques/${storedName}`;
+    const stored = await storageService.putObject({
+      key,
+      buffer: req.file.buffer,
+      contentType: req.file.mimetype || 'application/octet-stream',
+    });
+
     res.json({
       message: 'Cheque document uploaded successfully',
-      url: fileUrl,
-      fileName: req.file.filename,
+      url: stored.url,
+      fileName: storedName,
+      storageKey: stored.storageKey,
     });
   } catch (err) {
     if (err?.code === 'P2002') {

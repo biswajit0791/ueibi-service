@@ -4382,6 +4382,7 @@ export async function generateExEmployeeRefCheckPdf(req, res, next) {
       feedback: exRecord.feedback || '',
       workHistory: originalUser?.workHistory || [],
       authorizedSignatory: req.user.name || 'HR Department',
+      tenantId: req.tenantId,
     };
 
     const pdfUrl = await generateReferenceCheckProfile(pdfData);

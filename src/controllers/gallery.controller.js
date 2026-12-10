@@ -1,7 +1,7 @@
 import { prisma } from '../lib/prisma.js';
-import path from 'node:path';
-import fs from 'node:fs';
 import { env } from '../config/env.js';
+import { storageService } from '../services/storage/storage.service.js';
+import { buildUniqueFilename, extractStorageKey, sanitizePathSegment } from '../services/storage/storageKeys.js';
 import { publishKafkaEvent, isKafkaProducerReady } from '../lib/kafka.js';
 import { emitToTenant } from '../lib/socket.js';
 import {
@@ -125,14 +125,18 @@ export async function createGalleryPost(req, res, next) {
 
     const parsed = createGalleryPostSchema.safeParse(req.body || {});
     if (!parsed.success) {
-      if (req.file?.path) {
-        try { fs.unlinkSync(req.file.path); } catch { /* non-fatal */ }
-      }
       return res.status(400).json({ error: 'Validation failed', details: parsed.error.issues });
     }
     const { title, category } = parsed.data;
 
-    const imageUrl = `/uploads/corporate-gallery/${req.file.filename}`;
+    const storedName = buildUniqueFilename(req.file.originalname, 'gallery');
+    const key = `tenants/${sanitizePathSegment(tenantId)}/gallery/${storedName}`;
+    const stored = await storageService.putObject({
+      key,
+      buffer: req.file.buffer,
+      contentType: req.file.mimetype || 'image/jpeg',
+    });
+    const imageUrl = stored.url;
 
     let post;
     try {
@@ -146,9 +150,7 @@ export async function createGalleryPost(req, res, next) {
       });
     } catch (dbErr) {
       // Clean up newly uploaded file if database insert fails
-      if (req.file?.path) {
-        try { fs.unlinkSync(req.file.path); } catch { /* non-fatal */ }
-      }
+      await storageService.delete(stored.storageKey).catch(() => {});
       throw dbErr;
     }
 
@@ -157,9 +159,6 @@ export async function createGalleryPost(req, res, next) {
 
     res.status(201).json({ message: 'Gallery post created', post: serialized });
   } catch (err) {
-    if (req.file?.path) {
-      try { fs.unlinkSync(req.file.path); } catch { /* non-fatal */ }
-    }
     next(err);
   }
 }
@@ -172,35 +171,23 @@ export async function updateGalleryPost(req, res, next) {
 
     const paramParsed = galleryIdParamSchema.safeParse(req.params);
     if (!paramParsed.success) {
-      if (req.file?.path) {
-        try { fs.unlinkSync(req.file.path); } catch { /* non-fatal */ }
-      }
       return res.status(400).json({ error: 'Invalid post ID', details: paramParsed.error.issues });
     }
     const { id } = paramParsed.data;
 
     const post = await prisma.galleryPost.findFirst({ where: { id, tenantId, isActive: true } });
     if (!post) {
-      if (req.file?.path) {
-        try { fs.unlinkSync(req.file.path); } catch { /* non-fatal */ }
-      }
       return res.status(404).json({ error: 'Post not found' });
     }
 
     const privilegedRoles = ['HR', 'CMD', 'ADMIN', 'SUPER_ADMIN'];
     const isAuthor = post.uploadedById === user.id;
     if (!isAuthor && !privilegedRoles.includes(user.role)) {
-      if (req.file?.path) {
-        try { fs.unlinkSync(req.file.path); } catch { /* non-fatal */ }
-      }
       return res.status(403).json({ error: 'Forbidden: You cannot edit this post' });
     }
 
     const parsed = updateGalleryPostSchema.safeParse(req.body || {});
     if (!parsed.success) {
-      if (req.file?.path) {
-        try { fs.unlinkSync(req.file.path); } catch { /* non-fatal */ }
-      }
       return res.status(400).json({ error: 'Validation failed', details: parsed.error.issues });
     }
 
@@ -208,26 +195,23 @@ export async function updateGalleryPost(req, res, next) {
     if (parsed.data.title !== undefined) updateData.title = parsed.data.title;
     if (parsed.data.category !== undefined) updateData.category = parsed.data.category;
 
-    let oldFilePathToDelete = null;
-    if (req.file) {
-      const oldImageUrl = post.imageUrl;
-      updateData.imageUrl = `/uploads/corporate-gallery/${req.file.filename}`;
-      // Safely check old file path inside uploads folder
-      if (oldImageUrl && oldImageUrl.startsWith('/uploads/')) {
-        const uploadBase = path.resolve(process.env.UPLOAD_DIR || './uploads');
-        const relativePath = oldImageUrl.replace(/^\/uploads\//, '');
-        const resolvedOld = path.resolve(uploadBase, relativePath);
-        if (resolvedOld.startsWith(uploadBase) && resolvedOld !== uploadBase && fs.existsSync(resolvedOld)) {
-          oldFilePathToDelete = resolvedOld;
-        }
-      }
+    if (!req.file && Object.keys(updateData).length === 0) {
+      return res.status(400).json({ error: 'At least one field (title, category, or image) must be provided to update' });
     }
 
-    if (Object.keys(updateData).length === 0) {
-      if (req.file?.path) {
-        try { fs.unlinkSync(req.file.path); } catch { /* non-fatal */ }
-      }
-      return res.status(400).json({ error: 'At least one field (title, category, or image) must be provided to update' });
+    let oldKeyToDelete = null;
+    let newlyUploadedKey = null;
+    if (req.file) {
+      const storedName = buildUniqueFilename(req.file.originalname, 'gallery');
+      const key = `tenants/${sanitizePathSegment(tenantId)}/gallery/${storedName}`;
+      const stored = await storageService.putObject({
+        key,
+        buffer: req.file.buffer,
+        contentType: req.file.mimetype || 'image/jpeg',
+      });
+      updateData.imageUrl = stored.url;
+      newlyUploadedKey = stored.storageKey;
+      oldKeyToDelete = extractStorageKey(post.imageUrl);
     }
 
     let updated;
@@ -245,16 +229,15 @@ export async function updateGalleryPost(req, res, next) {
         },
       });
     } catch (dbErr) {
-      // If DB update failed, delete the newly uploaded replacement file
-      if (req.file?.path) {
-        try { fs.unlinkSync(req.file.path); } catch { /* non-fatal */ }
+      if (newlyUploadedKey) {
+        await storageService.delete(newlyUploadedKey).catch(() => {});
       }
       throw dbErr;
     }
 
     // Safely remove old image only after successful DB update
-    if (oldFilePathToDelete) {
-      try { fs.unlinkSync(oldFilePathToDelete); } catch { /* non-fatal */ }
+    if (oldKeyToDelete) {
+      await storageService.delete(oldKeyToDelete).catch(() => {});
     }
 
     const serialized = serializePost(updated, user.id);
@@ -262,9 +245,6 @@ export async function updateGalleryPost(req, res, next) {
 
     res.json({ message: 'Gallery post updated successfully', post: serialized });
   } catch (err) {
-    if (req.file?.path) {
-      try { fs.unlinkSync(req.file.path); } catch { /* non-fatal */ }
-    }
     next(err);
   }
 }
@@ -292,15 +272,11 @@ export async function deleteGalleryPost(req, res, next) {
 
     await prisma.galleryPost.update({ where: { id }, data: { isActive: false } });
 
-    // Safely delete associated image if within uploads directory
+    // Safely delete associated image from storage
     try {
-      if (post.imageUrl && post.imageUrl.startsWith('/uploads/')) {
-        const uploadBase = path.resolve(process.env.UPLOAD_DIR || './uploads');
-        const relativePath = post.imageUrl.replace(/^\/uploads\//, '');
-        const resolvedPath = path.resolve(uploadBase, relativePath);
-        if (resolvedPath.startsWith(uploadBase) && resolvedPath !== uploadBase && fs.existsSync(resolvedPath)) {
-          fs.unlinkSync(resolvedPath);
-        }
+      const oldKey = extractStorageKey(post.imageUrl);
+      if (oldKey) {
+        await storageService.delete(oldKey).catch(() => {});
       }
     } catch { /* non-fatal */ }
 
