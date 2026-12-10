@@ -16,8 +16,15 @@ import {
   createIncident,
   updateIncident,
 } from '../controllers/team.controller.js';
+import {
+  getTeamOverview,
+  getPeopleDirectory,
+  getDepartmentDetail,
+  updateOfficeImage,
+} from '../controllers/teamOverview.controller.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requireTenant } from '../middleware/tenantScope.js';
+import { authorize } from '../middleware/rbac.js';
 import { checkModuleVisibility } from '../middleware/moduleVisibility.js';
 
 const router = Router();
@@ -27,6 +34,10 @@ const upload = multer({
   limits: { fileSize: 10 * 1024 * 1024 }, // 10MB — enforced again inside storageService.validateFile
 });
 
+router.get('/team/overview', requireAuth, requireTenant, checkModuleVisibility('team'), getTeamOverview);
+router.get('/team/people', requireAuth, requireTenant, checkModuleVisibility('team'), getPeopleDirectory);
+router.get('/team/departments/:departmentId', requireAuth, requireTenant, checkModuleVisibility('team'), getDepartmentDetail);
+router.patch('/team/office-image', requireAuth, requireTenant, authorize('SUPER_ADMIN', 'ADMIN', 'CMD', 'HR'), updateOfficeImage);
 router.get('/team/directory', requireAuth, requireTenant, checkModuleVisibility('team'), getTeamDirectory);
 router.get('/team/:employeeId/detail', requireAuth, requireTenant, getTeamMemberDetail);
 router.get('/team/:employeeId/projects', requireAuth, requireTenant, getTeamMemberProjects);

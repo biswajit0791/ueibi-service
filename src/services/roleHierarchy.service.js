@@ -247,6 +247,133 @@ export async function getSystemRolesHierarchy(tenantId, caller = null) {
   };
 }
 
+export const ROLE_AUTHORITY_RANK = {
+  SUPER_ADMIN: 100,
+  CMD: 95,
+  ADMIN: 90,
+  HR: 80,
+  FINANCE: 75,
+  MANAGER: 60,
+  EMPLOYEE: 40,
+};
+
+/**
+ * Builds a dynamic, cycle-free, authority-respecting organizational forest from user records.
+ * - Explicit `managerId` relationships are always honored (unless self-referential or cyclic).
+ * - Lower-authority users without an explicit `managerId` are never promoted to Level 0 above
+ *   or alongside the top organizational authority (e.g. SUPER_ADMIN / CMD); they are anchored
+ *   under the primary top-authority root with `hasAssignedManager: false`.
+ */
+export function buildDynamicOrgForest(users, makeNode) {
+  const userMap = new Map();
+  const childrenMap = new Map();
+
+  for (const u of users) {
+    const node = makeNode ? makeNode(u) : { ...u };
+    node.subordinates = [];
+    node.directReportCount = 0;
+    node.totalDownlineCount = 0;
+    node.departmentsInDownline = new Set(u.department ? [u.department] : []);
+    node.depth = 0;
+    node.hasAssignedManager = Boolean(u.managerId && u.managerId !== u.id);
+    userMap.set(u.id, node);
+    childrenMap.set(u.id, []);
+  }
+
+  // Detect any pre-existing cycles in explicit managerId pointers
+  const brokenCycleIds = new Set();
+  for (const u of users) {
+    const seen = new Set([u.id]);
+    let cur = u.managerId;
+    while (cur && userMap.has(cur)) {
+      if (seen.has(cur)) {
+        brokenCycleIds.add(u.id);
+        break;
+      }
+      seen.add(cur);
+      cur = userMap.get(cur).managerId;
+    }
+  }
+
+  const unassignedRoots = [];
+  for (const u of users) {
+    const node = userMap.get(u.id);
+    if (
+      u.managerId &&
+      userMap.has(u.managerId) &&
+      u.managerId !== u.id &&
+      !brokenCycleIds.has(u.id)
+    ) {
+      childrenMap.get(u.managerId).push(node);
+    } else {
+      node.hasAssignedManager = false;
+      unassignedRoots.push(node);
+    }
+  }
+
+  const sortByAuthorityThenName = (a, b) => {
+    const rankA = ROLE_AUTHORITY_RANK[String(a.role || '').toUpperCase()] || 0;
+    const rankB = ROLE_AUTHORITY_RANK[String(b.role || '').toUpperCase()] || 0;
+    if (rankB !== rankA) return rankB - rankA;
+    return String(a.name || '').localeCompare(String(b.name || ''));
+  };
+
+  unassignedRoots.sort(sortByAuthorityThenName);
+
+  const finalRoots = [];
+  let unassignedCount = 0;
+  if (unassignedRoots.length > 0) {
+    const primaryRoot = unassignedRoots[0];
+    const topRank = ROLE_AUTHORITY_RANK[String(primaryRoot.role || '').toUpperCase()] || 0;
+    finalRoots.push(primaryRoot);
+
+    for (let i = 1; i < unassignedRoots.length; i++) {
+      const candidate = unassignedRoots[i];
+      const candRank = ROLE_AUTHORITY_RANK[String(candidate.role || '').toUpperCase()] || 0;
+      if (candRank === topRank) {
+        finalRoots.push(candidate);
+      } else {
+        unassignedCount += 1;
+        childrenMap.get(primaryRoot.id).push(candidate);
+      }
+    }
+  }
+
+  function assembleNode(node, currentDepth = 0, visited = new Set()) {
+    if (visited.has(node.id)) {
+      return { totalCount: 0, depts: new Set() };
+    }
+    visited.add(node.id);
+    node.depth = currentDepth;
+
+    const rawChildren = [...(childrenMap.get(node.id) || [])].sort(sortByAuthorityThenName);
+    node.subordinates = rawChildren;
+    node.directReportCount = rawChildren.length;
+
+    let totalDownline = rawChildren.length;
+    const combinedDepts = new Set(node.department ? [node.department] : []);
+
+    for (const child of rawChildren) {
+      const childRes = assembleNode(child, currentDepth + 1, new Set(visited));
+      totalDownline += childRes.totalCount;
+      childRes.depts.forEach((d) => combinedDepts.add(d));
+    }
+
+    node.totalDownlineCount = totalDownline;
+    node.departmentsInDownline = Array.from(combinedDepts);
+    return { totalCount: totalDownline, depts: combinedDepts };
+  }
+
+  finalRoots.forEach((root) => assembleNode(root, 0, new Set()));
+
+  return {
+    roots: finalRoots,
+    userMap,
+    childrenMap,
+    unassignedCount,
+  };
+}
+
 /**
  * Builds the complete organizational reporting hierarchy tree for a tenant.
  */
@@ -291,86 +418,17 @@ export async function getOrgHierarchyTree(tenantId, { department, search } = {},
     orderBy: [{ name: 'asc' }],
   });
 
-  const userMap = new Map();
-  const childrenMap = new Map();
   const departmentsSet = new Set();
   const roleCounts = {};
-
   users.forEach((u) => {
     if (u.department) departmentsSet.add(u.department);
     roleCounts[u.role] = (roleCounts[u.role] || 0) + 1;
-
-    const flattened = {
-      ...u,
-      capabilities: (u.capabilities || []).map((c) => c.capability),
-      subordinates: [],
-      directReportCount: 0,
-      totalDownlineCount: 0,
-      departmentsInDownline: new Set(u.department ? [u.department] : []),
-      depth: 0,
-    };
-    userMap.set(u.id, flattened);
-    childrenMap.set(u.id, []);
   });
 
-  // Attach subordinates to managers
-  const rootUsers = [];
-  users.forEach((u) => {
-    const node = userMap.get(u.id);
-    if (u.managerId && userMap.has(u.managerId) && u.managerId !== u.id) {
-      childrenMap.get(u.managerId).push(node);
-    } else {
-      rootUsers.push(node);
-    }
-  });
-
-  // Recursively populate downline counts and tree branches
-  function assembleNode(node, currentDepth = 0, visited = new Set()) {
-    if (visited.has(node.id)) {
-      return { totalCount: 0, depts: new Set() };
-    }
-    visited.add(node.id);
-    node.depth = currentDepth;
-
-    const rawChildren = childrenMap.get(node.id) || [];
-    node.subordinates = rawChildren;
-    node.directReportCount = rawChildren.length;
-
-    let totalDownline = rawChildren.length;
-    const combinedDepts = new Set(node.department ? [node.department] : []);
-
-    for (const child of rawChildren) {
-      const childRes = assembleNode(child, currentDepth + 1, new Set(visited));
-      totalDownline += childRes.totalCount;
-      childRes.depts.forEach((d) => combinedDepts.add(d));
-    }
-
-    node.totalDownlineCount = totalDownline;
-    node.departmentsInDownline = Array.from(combinedDepts);
-    return { totalCount: totalDownline, depts: combinedDepts };
-  }
-
-  // Sort root users by seniority rank
-  const rankByRole = {
-    SUPER_ADMIN: 100,
-    CMD: 95,
-    ADMIN: 90,
-    HR: 80,
-    FINANCE: 75,
-    MANAGER: 60,
-    EMPLOYEE: 40,
-  };
-
-  rootUsers.sort((a, b) => {
-    const rankA = rankByRole[a.role] || 0;
-    const rankB = rankByRole[b.role] || 0;
-    if (rankB !== rankA) return rankB - rankA;
-    return (a.name || '').localeCompare(b.name || '');
-  });
-
-  rootUsers.forEach((root) => {
-    assembleNode(root, 0, new Set());
-  });
+  const { roots: rootUsers, childrenMap, unassignedCount: forestUnassignedCount } = buildDynamicOrgForest(users, (u) => ({
+    ...u,
+    capabilities: (u.capabilities || []).map((c) => c.capability),
+  }));
 
   // Filter or highlight if search/department query provided
   let filteredTree = rootUsers;
@@ -428,7 +486,7 @@ export async function getOrgHierarchyTree(tenantId, { department, search } = {},
   // Summary statistics strictly from real DB
   const totalHeadcount = users.length;
   const managersCount = users.filter((u) => (childrenMap.get(u.id) || []).length > 0).length;
-  const unassignedCount = rootUsers.filter((u) => !['SUPER_ADMIN', 'CMD'].includes(u.role)).length;
+  const unassignedCount = forestUnassignedCount;
   const activeRolesCount = Object.keys(roleCounts).length;
 
   return {
