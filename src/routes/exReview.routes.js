@@ -1,7 +1,6 @@
 import { Router } from 'express';
 import multer from 'multer';
 import path from 'node:path';
-import fs from 'node:fs';
 import {
   requestExReview,
   getExReviewByToken,
@@ -13,22 +12,13 @@ import {
 import { requireAuth } from '../middleware/auth.js';
 import { requireTenant } from '../middleware/tenantScope.js';
 import { authRateLimit } from '../middleware/rateLimit.js';
+import { storageService } from '../services/storage/storage.service.js';
+import { buildUniqueFilename } from '../services/storage/storageKeys.js';
 
 const router = Router();
 
-const uploadDir = path.resolve(process.env.UPLOAD_DIR || './uploads');
-if (!fs.existsSync(uploadDir)) {
-  fs.mkdirSync(uploadDir, { recursive: true });
-}
-
 const guestUpload = multer({
-  storage: multer.diskStorage({
-    destination: (_req, _file, cb) => cb(null, uploadDir),
-    filename: (_req, file, cb) => {
-      const uniqueSuffix = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-      cb(null, `exref-${uniqueSuffix}${path.extname(file.originalname).toLowerCase()}`);
-    },
-  }),
+  storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
@@ -50,15 +40,27 @@ router.post('/public/ex-employer-review/:token/verify-otp', authRateLimit, verif
 router.post(
   '/public/ex-employer-review/:token/upload',
   validateExReviewGuestUpload,
-  (req, res) => {
-    guestUpload.single('file')(req, res, (err) => {
+  (req, res, next) => {
+    guestUpload.single('file')(req, res, async (err) => {
       if (err) return res.status(400).json({ error: err.message || 'Upload failed.' });
       if (!req.file) return res.status(400).json({ error: 'No file selected.' });
-      return res.json({
-        url: `/api/uploads/${req.file.filename}`,
-        path: `/uploads/${req.file.filename}`,
-        fileName: req.file.originalname,
-      });
+      try {
+        const storedName = buildUniqueFilename(req.file.originalname, 'exref');
+        const key = `public/ex-employer-reviews/${storedName}`;
+        const stored = await storageService.putObject({
+          key,
+          buffer: req.file.buffer,
+          contentType: req.file.mimetype || 'application/octet-stream',
+        });
+        return res.json({
+          url: stored.url,
+          path: `/uploads/${stored.storageKey}`,
+          fileName: req.file.originalname,
+          storageKey: stored.storageKey,
+        });
+      } catch (uploadErr) {
+        return next(uploadErr);
+      }
     });
   }
 );

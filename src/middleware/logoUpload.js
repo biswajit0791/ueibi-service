@@ -1,22 +1,5 @@
 import multer from 'multer';
-import path from 'path';
-import fs from 'fs';
-
-const uploadsDir = path.resolve(process.cwd(), 'uploads');
-if (!fs.existsSync(uploadsDir)) {
-  fs.mkdirSync(uploadsDir, { recursive: true });
-}
-
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => {
-    cb(null, uploadsDir);
-  },
-  filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
-    const uniqueSuffix = `logo-${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-    cb(null, `${uniqueSuffix}${ext}`);
-  },
-});
+import path from 'node:path';
 
 const ALLOWED_MIME_TYPES = new Set([
   'image/png',
@@ -46,7 +29,7 @@ const fileFilter = (_req, file, cb) => {
 };
 
 const upload = multer({
-  storage,
+  storage: multer.memoryStorage(),
   fileFilter,
   limits: { fileSize: 2 * 1024 * 1024 }, // 2 MB maximum
 });
@@ -63,17 +46,6 @@ export const logoUploadMiddleware = (fieldName = 'logo') => (req, res, next) => 
   });
 };
 
-const chequeStorage = multer.diskStorage({
-  destination: (_req, _file, cb) => {
-    cb(null, uploadsDir);
-  },
-  filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
-    const uniqueSuffix = `cheque-${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-    cb(null, `${uniqueSuffix}${ext}`);
-  },
-});
-
 const CHEQUE_MIME_TYPES = new Set([
   'image/png',
   'image/jpeg',
@@ -85,7 +57,7 @@ const CHEQUE_MIME_TYPES = new Set([
 const CHEQUE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.pdf']);
 
 const chequeUpload = multer({
-  storage: chequeStorage,
+  storage: multer.memoryStorage(),
   fileFilter: (_req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
     const mime = (file.mimetype || '').toLowerCase();

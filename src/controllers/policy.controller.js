@@ -1,4 +1,6 @@
 import { policyService } from '../services/policy.service.js';
+import { storageService } from '../services/storage/storage.service.js';
+import { buildUniqueFilename, sanitizePathSegment } from '../services/storage/storageKeys.js';
 import {
   createPolicySchema,
   updatePolicySchema,
@@ -274,12 +276,21 @@ export async function uploadPolicyAttachment(req, res, next) {
     if (!req.file) {
       return res.status(400).json({ error: 'Please select a PDF or DOCX file to upload.' });
     }
+    const tenantId = req.tenantId || req.user?.tenantId;
+    const storedName = buildUniqueFilename(req.file.originalname, 'policy');
+    const key = `tenants/${sanitizePathSegment(tenantId)}/policies/${storedName}`;
+    const stored = await storageService.putObject({
+      key,
+      buffer: req.file.buffer,
+      contentType: req.file.mimetype || 'application/octet-stream',
+    });
     res.status(201).json({
       success: true,
-      fileName: req.file.filename,
+      fileName: storedName,
       originalName: req.file.originalname,
-      fileUrl: `/uploads/${req.file.filename}`,
-      path: `/uploads/${req.file.filename}`,
+      fileUrl: stored.url,
+      path: stored.url,
+      storageKey: stored.storageKey,
       mimeType: req.file.mimetype,
       size: req.file.size,
     });
@@ -302,7 +313,10 @@ export async function downloadPolicyAttachment(req, res, next) {
     });
     res.setHeader('Content-Type', resolved.mimeType);
     res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(resolved.originalName)}"`);
-    res.sendFile(resolved.filePath);
+    if (typeof resolved.contentLength === 'number') {
+      res.setHeader('Content-Length', resolved.contentLength);
+    }
+    resolved.stream.pipe(res);
   } catch (err) {
     if (err.status) {
       return res.status(err.status).json({ error: err.message });

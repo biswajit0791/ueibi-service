@@ -1072,6 +1072,7 @@ export async function generateCertificate(req, res, next) {
     const companyName = employee?.tenant?.companyName || 'UEIBI Organization';
 
     const pdfData = {
+      tenantId: req.tenantId,
       companyName,
       employeeName: employee.name,
       employeeId: employee.employeeId || employee.id,
@@ -1118,6 +1119,7 @@ export async function generateCertificate(req, res, next) {
             tokenValues: resolvedTokens,
             manualOverrides: manualOverrides || {},
             fileNamePrefix: type,
+            tenantId: req.tenantId,
           });
 
           pdfUrl = rendered.fileUrl;
@@ -1363,6 +1365,7 @@ export async function sendExitDocuments(req, res, next) {
     }
 
     const pdfData = {
+      tenantId: req.tenantId,
       companyName,
       employeeName: employee.name,
       employeeId: employee.employeeId || employee.id,
@@ -1537,7 +1540,7 @@ export async function sendExitDocuments(req, res, next) {
 
     const text = `Dear ${employee.name},\n\nYour separation process with ${companyName} has been completed effective ${formattedLastDay}.\n\nYour official documents (also attached):\n${generatedDocs.map(d => `- ${d.label}: ${linkFor(d.url, docFileName(d))}`).join('\n')}\n\nSincerely,\nHR Operations Team\n${companyName}`;
 
-    const attachments = buildAttachments([
+    const attachments = await buildAttachments([
       ...generatedDocs.map((d) => ({ url: d.url, filename: docFileName(d) })),
       ...clearanceFiles.map((f) => ({ url: f.url, filename: `${f.dept.replace(/[^A-Za-z0-9]+/g, '_')}_${f.fileName}` })),
     ]);

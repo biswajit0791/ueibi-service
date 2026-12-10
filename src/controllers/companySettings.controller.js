@@ -1,13 +1,11 @@
-import path from 'node:path';
-import fs from 'node:fs';
 import { Prisma } from '@prisma/client';
 import { DEFAULT_WORK_SCHEDULE } from '../services/workSchedule.service.js';
 import { prisma } from '../lib/prisma.js';
 import { getCompanySettings, updateCompanySettings, normaliseDomain } from '../services/companySettings.service.js';
 import { updateCompanySettingsSchema } from '../validations/companySettings.schema.js';
 import { getTenantFinancialYear } from '../lib/financialYear.js';
-
-const uploadDir = path.resolve(process.env.UPLOAD_DIR || './uploads');
+import { storageService } from '../services/storage/storage.service.js';
+import { buildUniqueFilename, extractStorageKey, sanitizePathSegment } from '../services/storage/storageKeys.js';
 
 // Appearance is narrower than the rest of Company Settings: CMD may change
 // milestone rules but not the company's look.
@@ -155,7 +153,19 @@ export async function uploadCompanyLogo(req, res, next) {
       return res.status(403).json({ error: 'Tenant context required' });
     }
 
-    const logoUrl = req.file ? `/api/uploads/${req.file.filename}` : req.body.logoUrl;
+    let logoUrl = req.body?.logoUrl;
+    let uploadedKey = null;
+    if (req.file) {
+      const storedName = buildUniqueFilename(req.file.originalname, 'logo');
+      const key = `tenants/${sanitizePathSegment(tenantId)}/branding/logo/${storedName}`;
+      const stored = await storageService.putObject({
+        key,
+        buffer: req.file.buffer,
+        contentType: req.file.mimetype || 'application/octet-stream',
+      });
+      logoUrl = stored.url;
+      uploadedKey = stored.storageKey;
+    }
     if (!logoUrl) {
       return res.status(400).json({ error: 'No logo file or logoUrl provided' });
     }
@@ -166,18 +176,24 @@ export async function uploadCompanyLogo(req, res, next) {
       select: { logoUrl: true },
     });
 
-    if (currentTenant?.logoUrl && currentTenant.logoUrl !== logoUrl && currentTenant.logoUrl.startsWith('/api/uploads/')) {
-      const oldFilename = path.basename(currentTenant.logoUrl);
-      const oldPath = path.resolve(uploadDir, oldFilename);
-      if (fs.existsSync(oldPath)) {
-        try { fs.unlinkSync(oldPath); } catch (_) {}
+    if (currentTenant?.logoUrl && currentTenant.logoUrl !== logoUrl) {
+      const oldKey = extractStorageKey(currentTenant.logoUrl);
+      if (oldKey) {
+        await storageService.delete(oldKey).catch(() => {});
       }
     }
 
-    await prisma.tenant.update({
-      where: { id: tenantId },
-      data: { logoUrl },
-    });
+    try {
+      await prisma.tenant.update({
+        where: { id: tenantId },
+        data: { logoUrl },
+      });
+    } catch (dbErr) {
+      if (uploadedKey) {
+        await storageService.delete(uploadedKey).catch(() => {});
+      }
+      throw dbErr;
+    }
 
     const settings = await getCompanySettings(tenantId);
     const existingTheme = settings.theme && typeof settings.theme === 'object' ? settings.theme : {};
@@ -226,11 +242,10 @@ export async function deleteCompanyLogo(req, res, next) {
       select: { logoUrl: true },
     });
 
-    if (currentTenant?.logoUrl && currentTenant.logoUrl.startsWith('/api/uploads/')) {
-      const oldFilename = path.basename(currentTenant.logoUrl);
-      const oldPath = path.resolve(uploadDir, oldFilename);
-      if (fs.existsSync(oldPath)) {
-        try { fs.unlinkSync(oldPath); } catch (_) {}
+    if (currentTenant?.logoUrl) {
+      const oldKey = extractStorageKey(currentTenant.logoUrl);
+      if (oldKey) {
+        await storageService.delete(oldKey).catch(() => {});
       }
     }
 

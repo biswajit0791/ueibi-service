@@ -1,5 +1,4 @@
 import path from 'node:path';
-import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { prisma } from '../lib/prisma.js';
 import { isLeadership, hasCapability, listCapabilityHolders, CAPABILITIES } from '../lib/capabilities.js';
@@ -7,12 +6,12 @@ import { hasRole } from '../lib/roles.js';
 import { emitToUser } from '../lib/socket.js';
 import { isCxoUserOnline } from '../lib/cxoPresence.js';
 import { CXO_EVENTS, publishCxoEvent } from './cxoKafka.service.js';
+import { storageService } from './storage/storage.service.js';
+import { extractStorageKey } from './storage/storageKeys.js';
 
 // Business days the SLA promise in the UI is based on ("responds within 5
 // business days"). Kept here so the copy and the data agree.
 const SLA_BUSINESS_DAYS = 5;
-
-const uploadsDir = path.resolve(process.cwd(), process.env.UPLOAD_DIR || './uploads');
 
 function addBusinessDays(from, days) {
   const d = new Date(from);
@@ -1113,9 +1112,9 @@ export class CxoService {
 
     // Remove uploaded attachment files best-effort after commit
     for (const att of normalizeAttachments(msg.attachments)) {
-      const target = path.resolve(uploadsDir, path.basename(att.fileName));
-      if (target.startsWith(uploadsDir) && fs.existsSync(target)) {
-        fs.unlink(target, () => {});
+      const key = extractStorageKey(att.fileUrl) || path.basename(att.fileName);
+      if (key) {
+        storageService.delete(key).catch(() => {});
       }
     }
 
@@ -1159,15 +1158,23 @@ export class CxoService {
     }
 
     const safeFileName = path.basename(att.fileName);
-    const resolvedPath = path.resolve(uploadsDir, safeFileName);
-    if (!resolvedPath.startsWith(uploadsDir) || !fs.existsSync(resolvedPath)) {
-      throw Object.assign(new Error('Attachment file is missing on server'), { status: 404 });
+    const primaryKey = extractStorageKey(att.fileUrl) || safeFileName;
+    let obj;
+    try {
+      obj = await storageService.getObjectWithMeta(primaryKey);
+    } catch (err) {
+      if (err?.status === 404 && primaryKey !== safeFileName) {
+        obj = await storageService.getObjectWithMeta(safeFileName);
+      } else {
+        throw err;
+      }
     }
 
     return {
-      filePath: resolvedPath,
+      stream: obj.stream,
+      contentLength: obj.contentLength,
       originalName: att.originalName || safeFileName,
-      mimeType: att.mimeType || 'application/octet-stream',
+      mimeType: att.mimeType || obj.contentType || 'application/octet-stream',
     };
   }
 

@@ -1,13 +1,12 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
-import fs from 'node:fs';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
 import { emitToTenant, emitToUser, emitToHrPolicies } from '../lib/socket.js';
 import { isDateInPast, normalizeVersionLabel } from '../validations/policy.schema.js';
 import { hasRole } from '../lib/roles.js';
-
-const uploadsDir = path.resolve(process.cwd(), process.env.UPLOAD_DIR || './uploads');
+import { storageService } from './storage/storage.service.js';
+import { extractStorageKey } from './storage/storageKeys.js';
 
 const policyModelMeta = Prisma.dmmf?.datamodel?.models?.find((m) => m.name === 'Policy');
 const hasPolicyVersionStringField = Boolean(policyModelMeta?.fields?.some((f) => f.name === 'versionString'));
@@ -2354,18 +2353,24 @@ export class PolicyService {
     }
 
     const fileName = path.basename(String(pdfUrl).split('?')[0]);
-    const filePath = path.resolve(uploadsDir, fileName);
-    if (!filePath.startsWith(uploadsDir) || !fs.existsSync(filePath)) {
-      const err = new Error('Policy attachment file not found on server');
-      err.status = 404;
-      throw err;
+    const primaryKey = extractStorageKey(pdfUrl) || fileName;
+    let obj;
+    try {
+      obj = await storageService.getObjectWithMeta(primaryKey);
+    } catch (err) {
+      if (err?.status === 404 && primaryKey !== fileName) {
+        obj = await storageService.getObjectWithMeta(fileName);
+      } else {
+        throw err;
+      }
     }
 
     const ext = path.extname(fileName).toLowerCase();
     return {
-      filePath,
+      stream: obj.stream,
+      contentLength: obj.contentLength,
       originalName: originalName || fileName,
-      mimeType: MIME_BY_EXT[ext] || 'application/octet-stream',
+      mimeType: MIME_BY_EXT[ext] || obj.contentType || 'application/octet-stream',
     };
   }
 
