@@ -52,6 +52,7 @@ import documentTemplateRoutes from './routes/documentTemplate.routes.js';
 import roleHierarchyRoutes from './routes/roleHierarchy.routes.js';
 import followerRoutes from './routes/follower.routes.js';
 import masterDataRoutes from './routes/masterData.routes.js';
+import { kconnectRouter } from './modules/kconnect/index.js';
 import { notFound } from './middleware/notFound.js';
 import { errorHandler } from './middleware/errorHandler.js';
 
@@ -291,6 +292,7 @@ apiRouter.use(companySettingsRoutes);
 apiRouter.use(documentTemplateRoutes);
 apiRouter.use(roleHierarchyRoutes);
 apiRouter.use(followerRoutes);
+apiRouter.use(kconnectRouter);
 apiRouter.use('/platform/master-data', masterDataRoutes);
 apiRouter.use('/admin/master-data', masterDataRoutes);
 if (env.nodeEnv !== 'production') {
