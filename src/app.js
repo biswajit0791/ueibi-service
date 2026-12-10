@@ -7,6 +7,8 @@ import fs from 'node:fs';
 import { env } from './config/env.js';
 import { prisma } from './lib/prisma.js';
 import { getPlatformBranding } from './services/platformBranding.service.js';
+import { storageService } from './services/storage/storage.service.js';
+import { normalizeStorageKey } from './services/storage/storageKeys.js';
 
 // Warm platform branding cache on startup (non-blocking)
 getPlatformBranding().catch(() => {});
@@ -163,9 +165,80 @@ const serveUploads = async (req, res, next) => {
   next();
 };
 
+const MIME_BY_EXT = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+  '.pdf': 'application/pdf',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.csv': 'text/csv',
+  '.txt': 'text/plain',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+};
+
+const serveS3Uploads = async (req, res, next) => {
+  if (!storageService.isS3()) return next();
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+
+  let key;
+  try {
+    const decodedPath = decodeURIComponent(req.path || '');
+    key = normalizeStorageKey(decodedPath);
+  } catch {
+    return res.status(400).json({ error: 'Invalid upload file path' });
+  }
+
+  try {
+    const ext = path.extname(key).toLowerCase();
+    const fallbackMime = MIME_BY_EXT[ext] || 'application/octet-stream';
+    const isPrivateTenant = key.startsWith('tenants/');
+    const cacheControl = isPrivateTenant ? 'private, max-age=300' : 'public, max-age=3600';
+
+    if (req.method === 'HEAD') {
+      const meta = await storageService.head(key);
+      if (!meta.exists) return res.status(404).json({ error: 'File not found' });
+      const contentType = meta.contentType && meta.contentType !== 'application/octet-stream' ? meta.contentType : fallbackMime;
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', cacheControl);
+      if (typeof meta.contentLength === 'number') res.setHeader('Content-Length', meta.contentLength);
+      if (meta.etag) res.setHeader('ETag', meta.etag);
+      return res.status(200).end();
+    }
+
+    const obj = await storageService.getObjectWithMeta(key);
+    const contentType = obj.contentType && obj.contentType !== 'application/octet-stream' ? obj.contentType : fallbackMime;
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', cacheControl);
+    if (typeof obj.contentLength === 'number') res.setHeader('Content-Length', obj.contentLength);
+    if (obj.etag) res.setHeader('ETag', obj.etag);
+
+    obj.stream.on('error', (streamErr) => {
+      console.error('[S3Stream] Error streaming object:', key, streamErr.message);
+      if (!res.headersSent) res.status(500).json({ error: 'Failed to stream file from storage' });
+      else res.destroy();
+    });
+    return obj.stream.pipe(res);
+  } catch (err) {
+    if (err?.status === 404) {
+      return res.status(404).json({ error: 'File not found' });
+    }
+    return next(err);
+  }
+};
+
 // Serve uploads static directory with cross-origin access on /uploads and /api/uploads
-app.use('/uploads', serveUploads, express.static(uploadsDir));
-app.use('/api/uploads', serveUploads, express.static(uploadsDir));
+// Checks local disk first (for legacy/seeded files), then streams from S3 when configured.
+app.use('/uploads', serveUploads, express.static(uploadsDir), serveS3Uploads);
+app.use('/api/uploads', serveUploads, express.static(uploadsDir), serveS3Uploads);
 
 // Root
 app.get('/', (req, res) => res.json({ message: 'UEIBI server running on port 4000' }));

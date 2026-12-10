@@ -87,7 +87,20 @@ function isTransientMailError(errMsg) {
 function validateMailAttachments(attachments = []) {
   const valid = [];
   for (const att of attachments) {
-    if (!att || !att.path) {
+    if (!att) {
+      return { ok: false, error: 'Attachment entry is missing' };
+    }
+    if (Buffer.isBuffer(att.content)) {
+      if (att.content.length === 0) {
+        return { ok: false, error: `Attachment buffer is empty: "${att.filename || 'file'}"` };
+      }
+      valid.push({
+        filename: att.filename || 'attachment',
+        content: att.content,
+      });
+      continue;
+    }
+    if (!att.path) {
       return { ok: false, error: `Attachment path missing for "${att?.filename || 'file'}"` };
     }
     try {
@@ -108,7 +121,7 @@ function validateMailAttachments(attachments = []) {
 
 /**
  * @param {object} mail
- * @param {{ filename: string, path: string }[]} [mail.attachments] - local files
+ * @param {{ filename: string, path?: string, content?: Buffer }[]} [mail.attachments]
  */
 export async function sendMail({
   to,
@@ -208,10 +221,10 @@ export async function sendMail({
         subject,
         htmlbody: html || (text ? `<div>${text}</div>` : ''),
         ...(text ? { textbody: text } : {}),
-        ...(attachments.length ? {
-          attachments: attachments.map((a) => ({
-            name: a.filename || path.basename(a.path),
-            content: fs.readFileSync(a.path).toString('base64'),
+        ...(verifiedAttachments.length ? {
+          attachments: verifiedAttachments.map((a) => ({
+            name: a.filename || path.basename(a.path || 'attachment'),
+            content: (Buffer.isBuffer(a.content) ? a.content : fs.readFileSync(a.path)).toString('base64'),
           })),
         } : {}),
       };
@@ -238,10 +251,10 @@ export async function sendMail({
       ensureSendgrid();
       const [response] = await sgMail.send({
         to, from: env.mailFrom, subject, html, text,
-        ...(attachments.length ? {
-          attachments: attachments.map((a) => ({
-            filename: a.filename || path.basename(a.path),
-            content: fs.readFileSync(a.path).toString('base64'),
+        ...(verifiedAttachments.length ? {
+          attachments: verifiedAttachments.map((a) => ({
+            filename: a.filename || path.basename(a.path || 'attachment'),
+            content: (Buffer.isBuffer(a.content) ? a.content : fs.readFileSync(a.path)).toString('base64'),
             disposition: 'attachment',
           })),
         } : {}),

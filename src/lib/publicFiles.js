@@ -1,27 +1,24 @@
 /**
  * @file publicFiles.js
  * @description Turning stored upload paths into things that work outside the
- * web app: absolute URLs for emails, and local file paths for attachments.
+ * web app: absolute URLs for emails, and attachment buffers/paths for mailers.
  *
  * Upload paths are stored relative ("/uploads/certificates/x.pdf",
- * "/uploads/123.jpg", sometimes "/api/uploads/..." or a bare file name). In
+ * "/uploads/123.jpg", "/api/uploads/tenants/t1/...", or a bare file name). In
  * the browser the frontend resolves them (resolveUploadUrl); an email has no
  * such context, so a relative href is unusable there.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { env } from '../config/env.js';
+import { storageService } from '../services/storage/storage.service.js';
+import { extractStorageKey } from '../services/storage/storageKeys.js';
 
-const uploadsDir = path.resolve(process.env.UPLOAD_DIR || './uploads');
+const uploadsDir = path.resolve(env.uploadDir || './uploads');
 
 /** "/uploads/certificates/x.pdf" -> "certificates/x.pdf" (null if not an upload). */
 function uploadRelativePath(stored) {
-  if (!stored || typeof stored !== 'string') return null;
-  let p = stored.trim().replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0];
-  p = p.replace(/^\/+/, '');
-  if (p.startsWith('api/uploads/')) p = p.slice('api/uploads/'.length);
-  else if (p.startsWith('uploads/')) p = p.slice('uploads/'.length);
-  return p || null;
+  return extractStorageKey(stored);
 }
 
 /**
@@ -59,21 +56,39 @@ export function localUploadPath(stored) {
 }
 
 /**
- * Email attachments for the given files, skipping any that are missing on
- * disk and stopping before the total passes `maxBytes` (links still cover
- * whatever is not attached).
+ * Email attachments for the given files, fetching from local disk or S3 storage
+ * and stopping before the total passes `maxBytes` (links still cover whatever is not attached).
  * @param {{ url: string, filename: string }[]} files
  */
-export function buildAttachments(files, maxBytes = 15 * 1024 * 1024) {
+export async function buildAttachments(files, maxBytes = 15 * 1024 * 1024) {
   const attachments = [];
   let total = 0;
   for (const f of files) {
+    if (!f?.url) continue;
     const local = localUploadPath(f.url);
-    if (!local) continue;
-    const size = fs.statSync(local).size;
-    if (total + size > maxBytes) continue;
-    total += size;
-    attachments.push({ filename: f.filename, path: local });
+    if (local) {
+      const size = fs.statSync(local).size;
+      if (total + size > maxBytes) continue;
+      total += size;
+      attachments.push({ filename: f.filename, path: local });
+      continue;
+    }
+
+    const key = uploadRelativePath(f.url);
+    if (!key) continue;
+    try {
+      const meta = await storageService.head(key);
+      if (!meta.exists) continue;
+      const estimatedSize = meta.contentLength || 0;
+      if (estimatedSize > 0 && total + estimatedSize > maxBytes) continue;
+      const buffer = await storageService.getBuffer(key);
+      if (!buffer || buffer.length === 0) continue;
+      if (total + buffer.length > maxBytes) continue;
+      total += buffer.length;
+      attachments.push({ filename: f.filename || path.basename(key), content: buffer });
+    } catch {
+      // skip missing/unreadable files cleanly
+    }
   }
   return attachments;
 }

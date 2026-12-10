@@ -1,20 +1,37 @@
 /**
  * @file pdf.service.js
  * @description Generates Relieving Letters and Service Certificates as PDF documents.
- * Uses PDFKit for server-side PDF generation. PDFs are stored in /uploads/certificates/.
+ * Uses PDFKit for server-side PDF generation and persists them via storageService.
  */
 import PDFDocument from 'pdfkit';
-import fs from 'node:fs';
-import path from 'node:path';
 import crypto from 'node:crypto';
 import { getCachedPlatformBranding } from './platformBranding.service.js';
+import { storageService } from './storage/storage.service.js';
+import { sanitizePathSegment } from './storage/storageKeys.js';
 
-const uploadsDir = path.resolve(process.env.UPLOAD_DIR || './uploads');
-const certDir = path.join(uploadsDir, 'certificates');
+function collectPdfBuffer(doc) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    doc.on('data', (chunk) => chunks.push(chunk));
+    doc.on('end', () => resolve(Buffer.concat(chunks)));
+    doc.on('error', reject);
+  });
+}
 
-// Ensure certificates directory exists
-if (!fs.existsSync(certDir)) {
-  fs.mkdirSync(certDir, { recursive: true });
+async function persistPdf(doc, fileName, tenantId) {
+  const bufferPromise = collectPdfBuffer(doc);
+  doc.end();
+  const buffer = await bufferPromise;
+  const resolvedTenant = tenantId ? sanitizePathSegment(tenantId) : null;
+  const key = resolvedTenant
+    ? `tenants/${resolvedTenant}/documents/certificates/${fileName}`
+    : `certificates/${fileName}`;
+  const stored = await storageService.putObject({
+    key,
+    buffer,
+    contentType: 'application/pdf',
+  });
+  return stored.url;
 }
 
 /**
@@ -60,13 +77,8 @@ function calcTenure(start, end) {
  * @returns {Promise<string>} relative URL path to the generated PDF
  */
 export async function generateRelievingLetter(data) {
-  return new Promise((resolve, reject) => {
-    const fileName = `relieving_${data.employeeId || 'emp'}_${crypto.randomBytes(4).toString('hex')}.pdf`;
-    const filePath = path.join(certDir, fileName);
-    const doc = new PDFDocument({ size: 'A4', margin: 60 });
-    const stream = fs.createWriteStream(filePath);
-
-    doc.pipe(stream);
+  const fileName = `relieving_${data.employeeId || 'emp'}_${crypto.randomBytes(4).toString('hex')}.pdf`;
+  const doc = new PDFDocument({ size: 'A4', margin: 60 });
 
     // ── Header ──
     doc
@@ -161,11 +173,7 @@ export async function generateRelievingLetter(data) {
         { align: 'center' }
       );
 
-    doc.end();
-
-    stream.on('finish', () => resolve(`/uploads/certificates/${fileName}`));
-    stream.on('error', reject);
-  });
+  return persistPdf(doc, fileName, data.tenantId);
 }
 
 /**
@@ -184,13 +192,8 @@ export async function generateRelievingLetter(data) {
  * @returns {Promise<string>} relative URL path to the generated PDF
  */
 export async function generateTerminationLetter(data) {
-  return new Promise((resolve, reject) => {
-    const fileName = `termination_${data.employeeId || 'emp'}_${crypto.randomBytes(4).toString('hex')}.pdf`;
-    const filePath = path.join(certDir, fileName);
-    const doc = new PDFDocument({ size: 'A4', margin: 60 });
-    const stream = fs.createWriteStream(filePath);
-
-    doc.pipe(stream);
+  const fileName = `termination_${data.employeeId || 'emp'}_${crypto.randomBytes(4).toString('hex')}.pdf`;
+  const doc = new PDFDocument({ size: 'A4', margin: 60 });
 
     // ── Header ──
     doc
@@ -312,11 +315,7 @@ export async function generateTerminationLetter(data) {
         { align: 'center' }
       );
 
-    doc.end();
-
-    stream.on('finish', () => resolve(`/uploads/certificates/${fileName}`));
-    stream.on('error', reject);
-  });
+  return persistPdf(doc, fileName, data.tenantId);
 }
 
 /**
@@ -338,13 +337,8 @@ export async function generateTerminationLetter(data) {
  * @returns {Promise<string>} relative URL path to the generated PDF
  */
 export async function generateServiceCertificate(data) {
-  return new Promise((resolve, reject) => {
-    const fileName = `service_cert_${data.employeeId || 'emp'}_${crypto.randomBytes(4).toString('hex')}.pdf`;
-    const filePath = path.join(certDir, fileName);
-    const doc = new PDFDocument({ size: 'A4', margin: 60 });
-    const stream = fs.createWriteStream(filePath);
-
-    doc.pipe(stream);
+  const fileName = `service_cert_${data.employeeId || 'emp'}_${crypto.randomBytes(4).toString('hex')}.pdf`;
+  const doc = new PDFDocument({ size: 'A4', margin: 60 });
 
     // ── Header ──
     doc
@@ -476,11 +470,7 @@ export async function generateServiceCertificate(data) {
         { align: 'center' }
       );
 
-    doc.end();
-
-    stream.on('finish', () => resolve(`/uploads/certificates/${fileName}`));
-    stream.on('error', reject);
-  });
+  return persistPdf(doc, fileName, data.tenantId);
 }
 
 /**
@@ -506,14 +496,9 @@ export async function generateServiceCertificate(data) {
  * @returns {Promise<string>} relative URL path to generated PDF
  */
 export async function generateReferenceCheckProfile(data) {
-  return new Promise((resolve, reject) => {
-    const refCode = `REF-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-    const fileName = `refcheck_${data.employeeId || 'emp'}_${Date.now()}.pdf`;
-    const filePath = path.join(certDir, fileName);
-    const doc = new PDFDocument({ size: 'A4', margin: 50 });
-    const stream = fs.createWriteStream(filePath);
-
-    doc.pipe(stream);
+  const refCode = `REF-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+  const fileName = `refcheck_${data.employeeId || 'emp'}_${Date.now()}.pdf`;
+  const doc = new PDFDocument({ size: 'A4', margin: 50 });
 
     const pb = getCachedPlatformBranding();
     // ── Header Banner ──
@@ -710,9 +695,5 @@ export async function generateReferenceCheckProfile(data) {
         { align: 'center', lineGap: 2 }
       );
 
-    doc.end();
-
-    stream.on('finish', () => resolve(`/uploads/certificates/${fileName}`));
-    stream.on('error', reject);
-  });
+  return persistPdf(doc, fileName, data.tenantId);
 }

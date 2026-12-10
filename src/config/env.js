@@ -74,4 +74,16 @@ export const env = {
   kafkaSaslMechanism: process.env.KAFKA_SASL_MECHANISM || "plain",
   kafkaSaslUsername: process.env.KAFKA_SASL_USERNAME || "",
   kafkaSaslPassword: process.env.KAFKA_SASL_PASSWORD || "",
+
+  // File & Object Storage (local | s3)
+  storageProvider: (process.env.STORAGE_PROVIDER || "local").trim().toLowerCase(),
+  uploadDir: process.env.UPLOAD_DIR || "./uploads",
+  awsRegion: (process.env.AWS_REGION || "ap-south-1").trim(),
+  awsS3Bucket: (process.env.AWS_S3_BUCKET || "").trim(),
+  awsAccessKeyId: (process.env.AWS_ACCESS_KEY_ID || "").trim(),
+  awsSecretAccessKey: (process.env.AWS_SECRET_ACCESS_KEY || "").trim(),
+  awsS3Prefix: (process.env.AWS_S3_PREFIX || "").trim().replace(/^\/+|\/+$/g, ""),
+  awsS3Endpoint: (process.env.AWS_S3_ENDPOINT || "").trim(),
+  awsS3ForcePathStyle: process.env.AWS_S3_FORCE_PATH_STYLE === "true",
+  awsS3PresignExpiresSeconds: parseInt(process.env.AWS_S3_PRESIGN_EXPIRES_SECONDS || "900", 10),
 };

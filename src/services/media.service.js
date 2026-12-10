@@ -5,15 +5,18 @@ export class MediaService {
     return 'file';
   }
 
-  processUpload(file, baseUrl) {
+  processUpload(file, baseUrl, storageKey = null) {
     const mediaType = this.getMediaType(file.mimetype);
-    const mediaUrl = `${baseUrl}/uploads/${file.filename}`;
+    const mediaUrl = storageKey
+      ? `${baseUrl}/api/uploads/${storageKey}`
+      : `${baseUrl}/uploads/${file.filename}`;
 
     return {
       mediaUrl,
       mediaType,
       fileName: file.originalname,
       fileSize: file.size,
+      ...(storageKey ? { storageKey } : {}),
     };
   }
 }

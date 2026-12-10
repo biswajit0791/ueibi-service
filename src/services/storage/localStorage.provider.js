@@ -1,6 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
+import {
+  buildUniqueFilename,
+  normalizeStorageKey,
+  sanitizeFilename,
+  sanitizePathSegment,
+} from './storageKeys.js';
 
 export class LocalStorageProvider {
   constructor(baseDir = './uploads') {
@@ -14,22 +19,35 @@ export class LocalStorageProvider {
    * Sanitizes original filename to prevent path traversal and unsafe characters.
    */
   sanitizeFilename(name) {
-    const parsed = path.parse(name || 'file');
-    const safeBase = parsed.name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
-    const safeExt = parsed.ext.replace(/[^a-zA-Z0-9.]/g, '').toLowerCase().slice(0, 10);
-    return `${safeBase || 'attachment'}${safeExt}`;
+    return sanitizeFilename(name, 'attachment');
   }
 
   /**
    * Resolves storage key to absolute safe path and verifies boundary.
    */
   resolvePath(storageKey) {
-    const safeKey = path.normalize(storageKey).replace(/^(\.\.[\/\\])+/, '');
+    const safeKey = normalizeStorageKey(storageKey);
     const absolutePath = path.resolve(this.baseDir, safeKey);
-    if (!absolutePath.startsWith(this.baseDir)) {
+    if (absolutePath !== this.baseDir && !absolutePath.startsWith(this.baseDir + path.sep)) {
       throw { status: 400, message: 'Invalid storage key path traversal' };
     }
     return absolutePath;
+  }
+
+  async putObject({ key, buffer, contentType = 'application/octet-stream' }) {
+    const cleanKey = normalizeStorageKey(key);
+    const absolutePath = this.resolvePath(cleanKey);
+    const dir = path.dirname(absolutePath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    await fs.promises.writeFile(absolutePath, buffer);
+    return {
+      storageKey: cleanKey,
+      storageProvider: 'LOCAL',
+      size: buffer?.length ?? 0,
+      mimeType: contentType || 'application/octet-stream',
+    };
   }
 
   /**
@@ -46,23 +64,22 @@ export class LocalStorageProvider {
     }
 
     const cleanOriginal = originalName ? path.basename(originalName) : 'attachment';
-    const sanitized = this.sanitizeFilename(cleanOriginal);
-    const uniquePrefix = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
-    const storedName = `${uniquePrefix}-${sanitized}`;
+    const storedName = buildUniqueFilename(cleanOriginal);
+    const storageKey = [
+      'tenants',
+      sanitizePathSegment(tenantId),
+      sanitizePathSegment(resolvedType),
+      sanitizePathSegment(resolvedId),
+      storedName,
+    ].join('/');
 
-    const relativeDir = path.join('tenants', tenantId, resolvedType, resolvedId);
-    const absoluteDir = path.resolve(this.baseDir, relativeDir);
-
-    if (!fs.existsSync(absoluteDir)) {
-      fs.mkdirSync(absoluteDir, { recursive: true });
-    }
-
-    const absoluteFilePath = path.join(absoluteDir, storedName);
-    await fs.promises.writeFile(absoluteFilePath, buffer);
+    await this.putObject({
+      key: storageKey,
+      buffer,
+      contentType: mimeType || 'application/octet-stream',
+    });
 
     const actualSize = size || (buffer ? buffer.length : 0);
-    const storageKey = path.join('tenants', tenantId, resolvedType, resolvedId, storedName).replace(/\\/g, '/');
-
     return {
       originalName: cleanOriginal,
       storedName,
@@ -73,15 +90,52 @@ export class LocalStorageProvider {
     };
   }
 
-  /**
-   * Returns a readable stream for the attachment.
-   */
-  async getDownloadStream(storageKey) {
+  async getObjectWithMeta(storageKey) {
     const absolutePath = this.resolvePath(storageKey);
     if (!fs.existsSync(absolutePath)) {
       throw { status: 404, message: 'Attachment file not found on server' };
     }
-    return fs.createReadStream(absolutePath);
+    const stat = await fs.promises.stat(absolutePath);
+    if (!stat.isFile()) {
+      throw { status: 404, message: 'Attachment file not found on server' };
+    }
+    return {
+      stream: fs.createReadStream(absolutePath),
+      contentType: undefined,
+      contentLength: stat.size,
+      lastModified: stat.mtime,
+    };
+  }
+
+  /**
+   * Returns a readable stream for the attachment.
+   */
+  async getDownloadStream(storageKey) {
+    const { stream } = await this.getObjectWithMeta(storageKey);
+    return stream;
+  }
+
+  async getBuffer(storageKey) {
+    const absolutePath = this.resolvePath(storageKey);
+    if (!fs.existsSync(absolutePath)) {
+      throw { status: 404, message: 'Attachment file not found on server' };
+    }
+    return fs.promises.readFile(absolutePath);
+  }
+
+  async head(storageKey) {
+    try {
+      const absolutePath = this.resolvePath(storageKey);
+      const stat = await fs.promises.stat(absolutePath);
+      if (!stat.isFile()) return { exists: false };
+      return {
+        exists: true,
+        contentLength: stat.size,
+        lastModified: stat.mtime,
+      };
+    } catch {
+      return { exists: false };
+    }
   }
 
   /**
@@ -105,7 +159,7 @@ export class LocalStorageProvider {
    * Checks if file exists on disk.
    */
   async exists(storageKey) {
-    const absolutePath = this.resolvePath(storageKey);
-    return fs.existsSync(absolutePath);
+    const meta = await this.head(storageKey);
+    return meta.exists;
   }
 }
