@@ -16,6 +16,12 @@ import {
 import { S3StorageProvider } from '../../src/services/storage/s3Storage.provider.js';
 import { LocalStorageProvider } from '../../src/services/storage/localStorage.provider.js';
 import { StorageService, createStorageProvider } from '../../src/services/storage/storage.service.js';
+import {
+  collectUploadFiles,
+  detectContentType,
+  migrateUploadsToS3,
+  parseMigrationArgs,
+} from '../../scripts/migrate-uploads-to-s3.mjs';
 
 test('storageKeys: resolveUploadContextKey builds enterprise tenant directory hierarchy', () => {
   const cases = [
@@ -203,6 +209,74 @@ test('StorageService: provider selection, validation, and LocalStorageProvider r
     assert.equal((await svc.getBuffer(putRes.storageKey)).toString(), 'png-bytes');
     assert.equal(await svc.delete(putRes.storageKey), true);
     assert.equal(await svc.exists(putRes.storageKey), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('migrate-uploads-to-s3: argument parsing, MIME detection, dry-run, idempotent skip & upload', async () => {
+  assert.deepEqual(parseMigrationArgs(['--dry-run', '--overwrite', '--concurrency=4', '--dir=/tmp/u']), {
+    dryRun: true,
+    overwrite: true,
+    deleteLocal: false,
+    concurrency: 4,
+    dir: '/tmp/u',
+  });
+  assert.equal(detectContentType('photo.PNG'), 'image/png');
+  assert.equal(detectContentType('letter.pdf'), 'application/pdf');
+  assert.equal(detectContentType('unknown.bin'), 'application/octet-stream');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ekaryam-migrate-test-'));
+  try {
+    fs.mkdirSync(path.join(tmpDir, 'tenants', 't1'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, '.DS_Store'), 'ignore');
+    fs.writeFileSync(path.join(tmpDir, 'logo.png'), Buffer.from('pngdata'));
+    fs.writeFileSync(path.join(tmpDir, 'tenants', 't1', 'doc.pdf'), Buffer.from('pdfdata'));
+
+    const files = await collectUploadFiles(tmpDir);
+    assert.deepEqual(
+      files.map((f) => f.storageKey),
+      ['logo.png', 'tenants/t1/doc.pdf']
+    );
+
+    const store = new Map();
+    const mockClient = {
+      async send(command) {
+        const name = command.constructor.name;
+        if (name === 'PutObjectCommand') {
+          store.set(command.input.Key, { body: command.input.Body, cacheControl: command.input.CacheControl });
+          return {};
+        }
+        if (name === 'HeadObjectCommand') {
+          const item = store.get(command.input.Key);
+          if (!item) {
+            const err = new Error('NotFound');
+            err.name = 'NotFound';
+            err.$metadata = { httpStatusCode: 404 };
+            throw err;
+          }
+          return { ContentLength: item.body.length };
+        }
+        throw new Error(`Unexpected ${name}`);
+      },
+    };
+    const provider = new S3StorageProvider({ bucket: 'b', region: 'ap-south-1', client: mockClient });
+
+    const drySummary = await migrateUploadsToS3({ dir: tmpDir, dryRun: true }, provider);
+    assert.equal(drySummary.total, 2);
+    assert.equal(drySummary.uploaded, 2);
+    assert.equal(store.size, 0);
+
+    const run1 = await migrateUploadsToS3({ dir: tmpDir }, provider);
+    assert.equal(run1.uploaded, 2);
+    assert.equal(run1.skipped, 0);
+    assert.equal(store.get('logo.png').cacheControl, 'public, max-age=3600');
+    assert.equal(store.get('tenants/t1/doc.pdf').cacheControl, 'private, max-age=300');
+
+    // Second run skips identical files
+    const run2 = await migrateUploadsToS3({ dir: tmpDir }, provider);
+    assert.equal(run2.uploaded, 0);
+    assert.equal(run2.skipped, 2);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
