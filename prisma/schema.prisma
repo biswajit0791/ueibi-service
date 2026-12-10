@@ -2022,7 +2022,9 @@ model TenantSettings {
   id       String @id @default(cuid())
   tenantId String @unique
   tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  logoUrl  String?
+  logoUrl        String?
+  officeImageUrl String?
+  orgDescription String? @db.Text
 
   /// Extra domains/subdomains (beyond the tenant's own registered
   /// Tenant.domainName, which is always implicitly allowed) that a milestone
