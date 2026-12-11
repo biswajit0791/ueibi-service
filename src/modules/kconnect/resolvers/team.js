@@ -19,6 +19,48 @@ function teamTaskScope(ctx) {
   return scope.isElevated ? scope.taskWhere : and(scope.taskWhere, { employeeId: { in: scope.teamIds } });
 }
 
+/**
+ * "Who is in my team?" — direct reports first, then the wider team the caller
+ * can see (same scope.team as every other answer: rank ceiling included).
+ */
+export async function teamMembers(ctx) {
+  const { scope, directory, user } = ctx;
+  const active = (id) => directory.byId.get(id) && directory.byId.get(id).status !== 'EXITED';
+  const direct = [...scope.reports].filter(active);
+  const wider = [...scope.team].filter((id) => active(id) && !scope.reports.has(id));
+  if (!direct.length && !wider.length) {
+    const me = directory.byId.get(user.id);
+    const manager = me?.managerId && directory.byId.get(me.managerId);
+    return answer({
+      reply: `Nobody reports to you${manager ? `. You report to **${manager.name}**` : ''}.`,
+      followUps: [followUp('My goals', 'show my goals'), followUp("Who's on leave today?", 'who is on leave today')],
+    });
+  }
+  const row = (id) => {
+    const p = directory.byId.get(id);
+    return { title: p.name, subtitle: [p.designation, p.department].filter(Boolean).join(' · ') || undefined, ref: { type: 'person', id }, href: LINKS.teamMember(id) };
+  };
+  const byName = (a, b) => directory.byId.get(a).name.localeCompare(directory.byId.get(b).name);
+  const parts = [];
+  if (direct.length) parts.push(`**${plural(direct.length, 'direct report')}**`);
+  if (wider.length) parts.push(`**${wider.length}** more ${wider.length === 1 ? 'person' : 'people'} in your wider ${scope.isElevated ? 'organisation' : 'team'}`);
+  const first = directory.byId.get(direct[0] || wider[0]);
+  return answer({
+    reply: `You have ${parts.join(' and ')}. Tap anyone for their summary.`,
+    cards: [
+      direct.length ? listCard({ title: 'Direct reports', icon: 'users', items: direct.sort(byName).slice(0, 12).map(row), total: direct.length, actions: [action('Open Team', LINKS.team)] }) : null,
+      wider.length ? listCard({ title: scope.isElevated ? 'Organisation' : 'Wider team', icon: 'users', items: wider.sort(byName).slice(0, direct.length ? 8 : 12).map(row), total: wider.length }) : null,
+    ],
+    followUps: [
+      followUp('Team workload', 'show my team workload'),
+      followUp("Who's on leave today?", 'who is on leave today'),
+      followUp('Who is performing best?', 'who is performing best in my team'),
+      first ? followUp(`Tell me about ${first.name.split(' ')[0]}`, `tell me about ${first.name}`, [{ type: 'person', id: first.id }]) : null,
+    ],
+    sources: ['Team', 'Organization Structure'],
+  });
+}
+
 export async function teamLoad(ctx) {
   const { scope, clock, directory } = ctx;
   if (!scope.leadsPeople || !scope.seesTeamTasks) {

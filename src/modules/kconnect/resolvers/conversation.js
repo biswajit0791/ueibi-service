@@ -13,7 +13,7 @@ export function categories(scope) {
     { key: 'approvals', label: 'Approvals & Requests', icon: 'inbox', examples: ['Show my pending approvals', 'Status of my leave request'] },
     { key: 'work', label: 'Tasks & Projects', icon: 'target', examples: ['What is due today?', "What's blocking my work?", 'Show my goals'] },
     { key: 'leave', label: 'Leave & WFH', icon: 'calendar', examples: ['How much leave do I have?', "Who's on leave today?"] },
-    { key: 'people', label: 'HR & Team', icon: 'users', examples: leads ? ['Who in my team has high pending tasks?', 'New joiners status', 'Active exits'] : ['My onboarding progress', 'My appraisal status'] },
+    { key: 'people', label: 'HR & Team', icon: 'users', examples: leads ? ['Who is in my team?', 'Who in my team has high pending tasks?', 'New joiners status', 'Active exits'] : ['My onboarding progress', 'My appraisal status'] },
     leads && { key: 'insights', label: 'Leadership Insights', icon: 'chart', examples: ['How many ongoing projects?', 'Which projects will be delivered next week?', 'Who is performing best in my team?', 'Who will be free in the next 15 days?', 'Which projects will slip?'] },
     !leads && { key: 'me', label: 'My Performance', icon: 'chart', examples: ['How am I performing?', 'When will I be free?'] },
     leads && { key: 'actions', label: 'Do It For Me', icon: 'zap', examples: ['Approve all pending leaves', 'Approve all pending goals', 'Create a task to review the vendor contract by Friday', 'Create a goal to launch the new website by 31 March'] },
