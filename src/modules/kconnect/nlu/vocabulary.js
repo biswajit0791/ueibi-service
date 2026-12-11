@@ -26,6 +26,8 @@ export const PHRASES = [
   [/\bprofile (?:change|update|edit)s?(?: requests?)?\b|\bchange requests?\b/g, ' _profile request '],
   [/\b(?:analytics|mis) reports?\b|\breports? (?:catalog(?:ue)?|screen|section|module)\b|\b(?:export|download) (?:a |the )?reports?\b|\bcompany reports?\b|\b(?:which|what) reports? (?:can|could|do|may|should) (?:i|we) (?:run|see|access|view|download|export|use|get|have)\b|\breports? (?:i|we) can (?:run|see|access|view|download)\b/g, ' _reportcat '],
   [/\bappraisal (?:parameters?|criteria|kras?|metrics)\b|\b(?:rating|review|evaluation) (?:parameters?|criteria)\b|\bwhat am i (?:rated|evaluated|judged) on\b/g, ' appraisal _params '],
+  // "who is in my team", "who reports to me", "my direct reports" — the roster, not a report document.
+  [/\bwho (?:is|are|all are|all is) (?:in|on|part of|under) my (?:team|department|dept)\b|\bwho (?:all )?(?:reports?|works?) (?:to|under|for) me\b|\bmy (?:direct )?(?:reports|reportees|subordinates|team members|teammates|juniors)\b|\b(?:list|show|see|view)(?: me)?(?: all)? (?:of )?my (?:whole |entire )?team\s*$|\bmembers of my team\b|\bmy team (?:members|list|roster|size)\b|\bhow many (?:people|members|employees) (?:are )?(?:in|on|under) my team\b|\bwho is my (?:team|reportee)s?\b/g, ' _teamlist '],
   [/\b(?:what|which) am i following\b|\bi(?:'m| am) following\b|\bmy (?:followed|watched|watchlist)\b/g, ' _follow '],
   [/\bwhat can you do\b|\bhow (do|does) (this|it|you) work\b|\bwhat do you do\b/g, ' help '],
   [/\bgood (morning|afternoon|evening|day)\b/g, ' hello '],

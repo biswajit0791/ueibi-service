@@ -11,7 +11,7 @@
  */
 import { has, hasAll } from './parse.js';
 
-export const DOMAIN = ['goal', 'task', 'milestone', 'leave', 'wfh', 'approval', 'onboarding', 'exit', 'appraisal', 'policy', 'sales', 'support', 'risk', 'load', 'insight', 'blocked', 'onleave', 'perform', 'free', 'deliver', 'forecast', 'portfolio', 'newwork',
+export const DOMAIN = ['teamlist', 'goal', 'task', 'milestone', 'leave', 'wfh', 'approval', 'onboarding', 'exit', 'appraisal', 'policy', 'sales', 'support', 'risk', 'load', 'insight', 'blocked', 'onleave', 'perform', 'free', 'deliver', 'forecast', 'portfolio', 'newwork',
   'cxo', 'feedback', 'oneonone', 'profile', 'dispute', 'event', 'appreciate', 'achievement', 'training', 'follow', 'reportcat', 'params'];
 const noDomain = (q) => !has(q, ...DOMAIN);
 
@@ -228,6 +228,10 @@ const INTENTS = [
   {
     id: 'follow.list',
     score: (q) => (has(q, 'follow') ? 0.88 : 0),
+  },
+  {
+    id: 'team.members',
+    score: (q) => (has(q, 'teamlist') ? 0.94 : 0),
   },
   {
     id: 'reports.catalog',

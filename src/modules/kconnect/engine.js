@@ -88,10 +88,12 @@ const HANDLERS = {
   'person.records': engage.personRecords,
   'follow.list': engage.following,
   'reports.catalog': engage.reportsCatalog,
+  'team.members': team.teamMembers,
   'appraisal.parameters': engage.appraisalParameters,
 };
 
 const INTENT_LABELS = {
+  'team.members': 'Who is in my team',
   digest: "What's new for me",
   approvals: 'My pending approvals',
   'goal.list': 'My goals',
