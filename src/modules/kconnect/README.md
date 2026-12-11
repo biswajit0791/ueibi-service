@@ -136,4 +136,13 @@ There is no Prisma migration. If Mongo is offline, learning pauses and answers k
 Frontend: set `VITE_KCONNECT_ENABLED=false` to hide the launcher, page and route.
 
 ## Tests
-`node --test tests/unit/kconnect.*.test.js` (168 tests): NLU, engine, scoping and hierarchy, learning, analytics models, platform knowledge and chat actions. `kconnect.actions.test.js` also checks that every planned request is on the client allowlist. A read-only smoke test against the live DB is described in the PR.
+`node --test tests/unit/kconnect.*.test.js` (174 tests): NLU, engine, scoping and hierarchy, learning, analytics models, platform knowledge, chat actions and the platform contract. `kconnect.actions.test.js` also checks that every planned request is on the client allowlist. A read-only smoke test against the live DB is described in the PR.
+
+## Staying in sync with other modules
+`coverage.js` lists every backend module (route file) and how K-Connect handles it: actions, answers, partial, todo, dependency or not-applicable. It also lists the endpoints, statuses and DB fields K-Connect depends on. `tests/unit/kconnect.contract.test.js` fails when:
+- a new module appears unclassified,
+- an action endpoint moves,
+- a hard-coded status, role list or field disappears,
+- a body K-Connect sends would now fail the endpoint's validation.
+
+What to update for each kind of change is in the repo-root `AGENTS.md`.
