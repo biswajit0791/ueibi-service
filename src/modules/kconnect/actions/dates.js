@@ -152,3 +152,60 @@ export function localIso(date, clock) {
 export function escapeRe(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
+
+/** Working days after `fromIso` (inclusive) until `n` weekdays are covered → the last one. */
+function addWeekdays(fromIso, n) {
+  let d = new Date(`${fromIso}T00:00:00Z`);
+  let left = n;
+  while (true) {
+    const dow = d.getUTCDay();
+    if (dow !== 0 && dow !== 6) left -= 1;
+    if (left <= 0) return iso(d);
+    d = addDays(d, 1);
+  }
+}
+
+/**
+ * A span of days, for leave: "15-17 dec", "from 15 dec to 17 dec",
+ * "monday to wednesday", "for 3 days from monday", "next week", or one date.
+ * → { start, end, text } with 'YYYY-MM-DD' dates, or null.
+ */
+export function parseRange(text, clock) {
+  const today = localToday(clock);
+  // "15-17 dec", "15 to 17 december"
+  const dr = text.match(new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s*(?:-|–|to|till|until|through)\\s*(\\d{1,2})(?:st|nd|rd|th)?\\s*(?:of\\s+)?(${MONTH_RE})\\b`));
+  if (dr) {
+    const end = upcoming(today, MONTHS[dr[3]], Number(dr[2]));
+    const start = end && valid(end.getUTCFullYear(), MONTHS[dr[3]], Number(dr[1]));
+    if (start && end && start <= end) return { start: iso(start), end: iso(end), text: dr[0], parts: [dr[0]] };
+  }
+  // "next week" / "this week" → its working days.
+  const wk = text.match(/\b(next|this|coming) week\b/);
+  if (wk && !/\bfrom\b|\bto\b/.test(text.replace(wk[0], ''))) {
+    const dow = (today.getUTCDay() + 6) % 7; // Monday = 0
+    const monday = addDays(today, wk[1] === 'this' ? -dow : 7 - dow);
+    const start = monday < today ? today : monday;
+    return { start: iso(start), end: iso(addDays(monday, 4)), text: wk[0], parts: [wk[0]] };
+  }
+  const first = parseDate(text, clock);
+  // "for 3 days (from monday)" — counted in working days, like the Leave screen.
+  const n = text.match(new RegExp(`\\b(?:for\\s+)?(${NUM_RE}|half)\\s+(?:working\\s+|business\\s+)?days?\\b`));
+  if (n && n[1] !== 'half' && toNumber(n[1]) > 1) {
+    const start = first ? addWeekdays(first.date, 1) : addWeekdays(iso(addDays(today, 1)), 1);
+    return { start, end: addWeekdays(start, toNumber(n[1])), text: n[0], parts: [n[0], first?.text].filter(Boolean) };
+  }
+  if (!first) return null;
+  const at = text.indexOf(first.text);
+  const rest = at >= 0 ? text.slice(at + first.text.length) : '';
+  if (/^\s*(?:-|–|to|till|until|through|thru|and)\b|^\s*[-–]/.test(rest)) {
+    const second = parseDate(rest, clock);
+    if (second) {
+      let end = second.date;
+      // "friday to monday" → the Monday after that Friday.
+      while (end < first.date) end = iso(addDays(new Date(`${end}T00:00:00Z`), 7));
+      const text2 = `${first.text}${rest.slice(0, rest.indexOf(second.text) + second.text.length)}`;
+      return { start: first.date, end, text: text2, parts: [text2] };
+    }
+  }
+  return { start: first.date, end: first.date, text: first.text, parts: [first.text] };
+}

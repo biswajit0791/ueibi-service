@@ -11,12 +11,26 @@ import { parseDate, parseShift, escapeRe } from './dates.js';
 const LEAD_RE = /^(?:(?:hey|hi|hello|ok|okay)\s*,?\s+)?(?:k-?connect\s*,?\s*)?(?:(?:please|pls|plz|kindly|quickly|just|now|also|then|can you|could you|would you|will you|go ahead and|i want to|i'd like to|i would like to|i need to|help me|let's|lets|let us)\s+)*/i;
 
 /** [pattern at the start, verb, implied status]. Order matters: longest first. */
+const LEAVE_WORDS = '(?:leaves?|wfh|work(?:ing)? from home|remote work|day off|days off|time off|half[- ]?day|vacation|holiday)';
 const VERBS = [
+  // Self-service (actions/selfService.js). Before the generic verbs: "accept the policy" is not an approval,
+  // "submit feedback for Anita" is not a message to leadership, "add a note on X" is not "add people".
+  [new RegExp(`^(?:apply|request|raise|book|put in|submit|file)\\s+(?:for\\s+|a\\s+)?(?:an?\\s+)?(?:(?:\\d+|half|one|two|three|four|five)\\s+days?\\s+(?:of\\s+)?)?(?:[a-z]+\\s+){0,2}?${LEAVE_WORDS}\\b`), 'leave'],
+  [new RegExp(`^(?:i\\s+)?(?:need|want|take|taking|will take|'ll take|would like)\\s+(?:an?\\s+|to take\\s+|to apply for\\s+)?(?:(?:\\d+|half|one|two|three|four|five)\\s+days?\\s+(?:of\\s+)?)?(?:[a-z]+\\s+){0,2}?${LEAVE_WORDS}\\b`), 'leave'],
+  [/^(?:i(?:'ll| will| am|'m| shall)\s+(?:be\s+)?|mark me\s+(?:as\s+)?|put me\s+)(?:on\s+(?:leave|wfh|vacation)|off|out of (?:the )?office|ooo|working from home|wfh|on sick leave)\b/, 'leave'],
+  [/^(?:wfh|work from home|working from home)\b/, 'leave'],
+  [/^(?:i\s+)?(?:need to\s+|want to\s+|will\s+|'ll\s+)?(?:take|taking)\s+(?:the\s+)?(?:day\s+|tomorrow\s+|today\s+|(?:next|this)\s+\w+\s+|\w+day\s+)?off\b/, 'leave'],
+  [/^(?:cancel|withdraw|retract|revoke|take back|delete)\s+(?:my\s+|the\s+)?(?:pending\s+)?(?:[a-z]+\s+){0,2}?(?:leave|wfh|work from home|time off)(?:\s+requests?)?\b/, 'cancelleave'],
+  [/^(?:submit|fill(?:\s+(?:in|out|up))?|complete|start|do|write|finish|draft|prepare|begin|update|edit|open)\s+(?:my\s+|the\s+|our\s+)?(?:[a-z0-9-]+\s+){0,2}?(?:self[- ]?(?:appraisal|assessment|review|evaluation|rating)|appraisal|performance review)s?\b|^(?:rate|assess|evaluate|appraise)\s+myself\b/, 'selfappraisal'],
+  [/^(?:give|write|submit|provide|complete|fill|do)\s+(?:my\s+|a\s+|the\s+|some\s+)?(?:pending\s+)?(?:peer\s+|360\s+|360-degree\s+)?(?:feedback|review)\s+(?:for|to|on|about)\b|^(?:give|write|submit|provide|complete|fill)\s+(?:my\s+|the\s+)?(?:pending\s+)?(?:peer|360)\s+(?:feedback|reviews?)\b/, 'givefeedback'],
+  [/^(?:accept|acknowledge|sign|agree to|read and accept|e-?sign)\s+(?:the\s+|all\s+(?:my\s+)?|my\s+)?(?:[a-z0-9&-]+\s+){0,6}?polic(?:y|ies)\b/, 'sign'],
+  [/^(?:mark|set)\s+(?:all\s+)?(?:my\s+|the\s+)?(?:all\s+)?notifications?\s+(?:as\s+)?read\b|^(?:clear|dismiss|read)\s+(?:all\s+)?(?:my\s+)?notifications?\b|^mark all (?:as )?read\b/, 'readall'],
   // Engagement commands first: "give kudos", "send a message", "set up a 1:1" would otherwise read as assign/create/update.
   [/^(?:appreciate|praise|thank|recogni[sz]e|congratulate|(?:give|send)\s+(?:a\s+|some\s+)?(?:kudos|shout[- ]?outs?|appreciation|recognition))\b/, 'appreciate'],
   [/^(?:schedule|book|set\s?up|arrange|plan|fix|organi[sz]e|create|add|start)\s+(?:an?\s+)?(?:new\s+)?(?:quick\s+)?(?:(?:\d{2,3}|half an|an|one)[- ]?(?:min|mins|minutes?|hours?|hr)\s+)?(?:1[:-]?1|1 1|one[- ]?on[- ]?one|1 ?on ?1|check[- ]?in|catch[- ]?up|sync|meeting)s?\b/, 'schedule'],
   [/^(?:send|write|post|drop|raise|share|submit|escalate)\s+(?:an?\s+)?(?:anonymous\s+|quick\s+)?(?:message|note|suggestion|concern|question|feedback|ticket|idea)s?\b|^(?:tell|ask|inform|message|notify|write to|suggest to|escalate to)\s+(?:the\s+)?(?:leadership|management|top management|cmd|ceo|md|founders?|cxos?|directors?)\b/, 'message'],
   [/^(?:record|log|add|note|capture)\s+(?:an?\s+)?(?:new\s+)?(?:achievement|award|accomplishment)s?\b/, 'record'],
+  [/^(?:comment|reply|add\s+(?:a\s+|my\s+)?(?:comment|note|remark)|leave\s+(?:a\s+)?(?:comment|note)|post\s+(?:a\s+|an\s+)?(?:comment|update|note))\b/, 'comment'],
   [/^(?:follow|watch|subscribe to|start following)\b/, 'follow'],
   [/^(?:re-?assign|transfer|hand\s?over)\b/, 'reassign'],
   [/^(?:approve|accept|sanction|grant)\b/, 'approve'],
@@ -121,7 +135,7 @@ export function detectCommand(raw, clock) {
   // "thank you", "thanks a lot" are small talk, not appreciation.
   if (verb === 'appreciate' && /^thank\s+(?:you|u|so|a lot|very)\b/.test(head)) return null;
   // "update me on…", "give me…", "set me up…" are requests for information.
-  if (/^\S+\s+(?:me|us)\b/.test(head) && verb !== 'approve' && verb !== 'reject') return null;
+  if (/^\S+\s+(?:me|us)\b/.test(head) && !['approve', 'reject', 'leave'].includes(verb)) return null;
 
   const tail = body.slice(verbLen).trim();
   const cutter = makeCutter(tail);
@@ -172,7 +186,8 @@ export function detectCommand(raw, clock) {
 
   let date = null;
   let shift = null;
-  if (verb !== 'approve' && verb !== 'reject' && verb !== 'message' && verb !== 'appreciate') {
+  // Leave reads date *ranges* itself (selfService.js); "for 3 days" there is a length, not a shift.
+  if (!['approve', 'reject', 'message', 'appreciate', 'leave', 'cancelleave', 'selfappraisal', 'givefeedback', 'sign', 'readall', 'comment'].includes(verb)) {
     shift = parseShift(lower);
     if (shift) cutter.cut(shift.text);
     else {

@@ -71,6 +71,7 @@ export async function leaveBalance(ctx, { intro = null } = {}) {
     reply,
     cards: [{ type: 'balance', title: `Leave balance · ${ctx.clock.year}`, items, actions: [action(who.self ? 'Apply in Leave & WFH' : 'Open Leave & WFH', LINKS.leaves)] }],
     followUps: [
+      who.self ? followUp('Apply for leave', 'apply for leave') : null,
       who.self ? followUp('Status of my leave request') : null,
       followUp("Who's on leave today?", 'who is on leave today'),
       followUp('Show my pending approvals'),
@@ -122,7 +123,11 @@ export async function leaveRequests(ctx) {
       emptyText: 'No requests yet.',
       actions: [action('Open Leave & WFH', LINKS.leaves)],
     })],
-    followUps: [followUp('My leave balance'), followUp('Apply for leave', 'I want to apply for leave')],
+    followUps: [
+      who.self && latest?.status === 'PENDING' ? followUp('Withdraw it', 'withdraw my leave request') : null,
+      followUp('Apply for leave', 'apply for leave'),
+      followUp('My leave balance'),
+    ],
     sources: ['Leave & WFH'],
   });
 }
@@ -130,9 +135,12 @@ export async function leaveRequests(ctx) {
 export async function leaveApply(ctx) {
   const isWfh = has(ctx.q, 'wfh') && !has(ctx.q, 'leave');
   const result = await leaveBalance({ ...ctx, person: null }, {
-    intro: `You can raise a ${isWfh ? 'WFH' : 'leave'} request in **Leave & WFH**; it goes straight to your approvers.`,
+    intro: `I can raise it for you right here — just tell me the dates and reason, e.g. *"${isWfh ? 'WFH on Friday for a plumber visit' : 'apply for casual leave on 20 Dec for a family function'}"*.`,
   });
-  result.cards.unshift(noticeCard('info', `Apply for ${isWfh ? 'work from home' : 'leave'}`, 'Pick your dates and reason in Leave & WFH. Your manager and HR are notified automatically.', [action(isWfh ? 'Apply for WFH' : 'Apply for leave', LINKS.leaves)]));
+  result.cards.unshift(noticeCard('info', `Apply for ${isWfh ? 'work from home' : 'leave'}`, 'Say the dates and reason and I’ll prepare the request — weekends are excluded and your balance is checked before you confirm. Prefer the form? Use Leave & WFH.', [action('Open Leave & WFH', LINKS.leaves)]));
+  const seen = new Set();
+  result.followUps = [followUp(isWfh ? 'WFH tomorrow' : 'Leave tomorrow', isWfh ? 'wfh tomorrow' : 'apply for leave tomorrow'), followUp('Status of my leave request'), ...result.followUps.filter((f) => f.query !== 'apply for leave')]
+    .filter((f) => !seen.has(f.label) && seen.add(f.label)).slice(0, 4);
   return result;
 }
 
@@ -381,7 +389,12 @@ export async function appraisalStatus(ctx) {
       ].filter(Boolean),
       actions: [action('Open Appraisal', LINKS.reviews)],
     }],
-    followUps: [ctx.scope.leadsPeople ? followUp('Pending self-appraisals in my team', "who hasn't submitted self appraisal") : null, followUp('Show my goals')],
+    followUps: [
+      who.self && !review.selfSubmittedAt ? followUp('Fill my self-appraisal', 'start my self appraisal') : null,
+      ctx.scope.leadsPeople ? followUp('Pending self-appraisals in my team', "who hasn't submitted self appraisal") : null,
+      followUp('What am I rated on?', 'what am i rated on'),
+      followUp('Show my goals'),
+    ],
     sources: ['Appraisal'],
   });
 }
@@ -513,7 +526,7 @@ export async function policyPending(ctx) {
       emptyText: 'Nothing to accept.',
       actions: [action('Open Policy Compliance', LINKS.policies)],
     })],
-    followUps: [rows[0] ? followUp(`Show ${truncate(rows[0].policy.title, 26)}`, `show ${rows[0].policy.title}`, [{ type: 'policy', id: rows[0].policy.id }]) : null, followUp("What's new for me?", "what's new")],
+    followUps: [rows[0] ? followUp(`Accept ${truncate(rows[0].policy.title, 24)}`, `accept the ${rows[0].policy.title}`) : null, rows[0] ? followUp(`Show ${truncate(rows[0].policy.title, 26)}`, `show ${rows[0].policy.title}`, [{ type: 'policy', id: rows[0].policy.id }]) : null, followUp("What's new for me?", "what's new")],
     sources: ['Policies'],
   });
 }

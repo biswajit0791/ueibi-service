@@ -12,7 +12,7 @@ export function categories(scope) {
   return [
     { key: 'approvals', label: 'Approvals & Requests', icon: 'inbox', examples: ['Show my pending approvals', 'Status of my leave request'] },
     { key: 'work', label: 'Tasks & Projects', icon: 'target', examples: ['What is due today?', "What's blocking my work?", 'Show my goals'] },
-    { key: 'leave', label: 'Leave & WFH', icon: 'calendar', examples: ['How much leave do I have?', "Who's on leave today?"] },
+    { key: 'leave', label: 'Leave & WFH', icon: 'calendar', examples: ['Apply for casual leave 15–17 Dec for a family function', 'WFH tomorrow', 'How much leave do I have?', 'Withdraw my leave request'] },
     { key: 'people', label: 'HR & Team', icon: 'users', examples: leads ? ['Who is in my team?', 'Who in my team has high pending tasks?', 'New joiners status', 'Active exits'] : ['My onboarding progress', 'My appraisal status'] },
     leads && { key: 'insights', label: 'Leadership Insights', icon: 'chart', examples: ['How many ongoing projects?', 'Which projects will be delivered next week?', 'Who is performing best in my team?', 'Who will be free in the next 15 days?', 'Which projects will slip?'] },
     !leads && { key: 'me', label: 'My Performance', icon: 'chart', examples: ['How am I performing?', 'When will I be free?'] },
@@ -20,6 +20,7 @@ export function categories(scope) {
     !leads && { key: 'actions', label: 'Do It For Me', icon: 'zap', examples: ['Create a task to prepare the weekly report by Friday', 'Create a goal to finish my certification by 31 March'] },
     { key: 'engage', label: 'People & Engagement', icon: 'award', examples: ['Schedule a 1:1 with my manager tomorrow at 4pm', 'Appreciate a teammate for their help', 'Tell leadership we need better parking', 'My 360 feedback', 'Upcoming events'] },
     { key: 'records', label: 'Records & Reviews', icon: 'user', examples: leads ? ['Profile change requests to approve', 'Open disputes', 'What am I rated on?', 'Which reports can I run?'] : ['My achievements and trainings', 'My profile change requests', 'What am I rated on?', "What am I following?"] },
+    { key: 'self', label: 'My Appraisal & To-dos', icon: 'check', examples: ['Fill my self-appraisal', 'Give feedback to a colleague', 'Accept the leave policy', 'Comment on the KYC task: waiting for vendor', 'Mark all notifications as read'] },
     { key: 'policy', label: 'Policies', icon: 'shield', examples: ['Policies I have not accepted', 'Show me the leave policy'] },
   ].filter(Boolean);
 }

@@ -103,7 +103,7 @@ const QUESTIONS = [
   ['how is Rohit doing', 'person.summary'],
   ['my leave balance', 'leave.balance'],
   ['status of my leave request', 'leave.requests'],
-  ['apply for wfh', 'leave.apply'],
+  ['how do i apply for wfh', 'leave.apply'],
   ['new joiners status', 'onboarding'],
   ['exit status', 'exit'],
   ['my appraisal status', 'appraisal'],

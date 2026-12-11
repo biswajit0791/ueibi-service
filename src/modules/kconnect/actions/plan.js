@@ -34,6 +34,7 @@ import {
   PRIORITY_OPTIONS, capitalise, actionCard, done, nameOf, selfRef, peopleNamed, assignableOptions, formatRange, commentField, nothingWaiting, findTarget, whichOne, notFound,
 } from './common.js';
 import { planEngage, profileItems } from './engagePlan.js';
+import { planSelfService, SELF_SERVICE_VERBS } from './selfService.js';
 
 export const TASK_STATUS_OPTIONS = [
   { value: 'todo', label: 'To do' },
@@ -620,6 +621,7 @@ async function planChange(ctx, cmd) {
 export async function planAction(ctx, cmd) {
   const engaged = ['message', 'schedule', 'appreciate', 'record', 'follow'].includes(cmd.verb) ? await planEngage(ctx, cmd) : undefined;
   if (engaged !== undefined) return engaged;
+  if (SELF_SERVICE_VERBS.includes(cmd.verb)) return planSelfService(ctx, cmd);
   if (cmd.verb === 'approve' || cmd.verb === 'reject') return planDecision(ctx, cmd);
   if (cmd.object === 'profile') return null; // profile edits are made on the Profile screen
   if (cmd.object === 'leave') return null; // applying for leave is a question flow ("how do I apply?")

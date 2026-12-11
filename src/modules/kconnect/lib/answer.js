@@ -22,7 +22,9 @@
  */
 
 export function answer({ reply, cards = [], followUps = [], context = null, sources = [] }) {
-  return { reply, cards: cards.filter(Boolean), followUps: followUps.filter(Boolean).slice(0, 4), context, sources };
+  const seen = new Set();
+  const chips = followUps.filter((f) => f && !seen.has(f.label.toLowerCase()) && seen.add(f.label.toLowerCase()));
+  return { reply, cards: cards.filter(Boolean), followUps: chips.slice(0, 4), context, sources };
 }
 
 /** A suggested question. `refs` pins an exact record so the next answer can't guess wrong. */
