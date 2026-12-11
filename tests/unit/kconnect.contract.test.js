@@ -93,6 +93,8 @@ const fixtures = {
   tenantUser: people,
   leaveRequest: [{ id: 'leave0001', employeeId: 'u2', type: 'Casual Leave', requestType: 'LEAVE', startDate: soon, endDate: soon, totalDays: 1, status: 'PENDING', managerStatus: 'Pending', hrStatus: 'Pending', leaveType: { name: 'Casual Leave' } }],
   goal: [{ id: 'goal0001', title: 'CRM Data Migration', status: 'PENDING_APPROVAL', priority: 'high', dueDate: soon, targetDate: soon, employeeId: 'u2', updatedAt: soon, assignments: [{ employeeId: 'u2' }] }],
+  userCapability: [{ title: 'Chairperson', createdAt: soon, user: { id: 'u7', name: 'Chitra Chairperson', role: 'CMD', designation: 'CMD', department: 'Leadership' } }],
+  profileChangeRequest: [{ id: 'pcr00001', employeeId: 'u2', sectionLabel: 'Bank details', section: 'bank', action: 'UPDATE', submittedAt: soon, assignedApproverId: 'u1', delegatedToId: null }],
   task: [{ id: 'task0001', title: 'Run test import', status: 'in_progress', progress: 40, priority: 'high', dueDate: soon, employeeId: 'u2', assigneeIds: ['u2'], updatedAt: soon, goalId: 'goal0001' }],
 };
 const model = (name) => ({
@@ -115,6 +117,7 @@ function fill(template, values, fields) {
   const tok = (s) => {
     let m;
     if ((m = s.match(/^\$!(\w+)$/))) return empty(values[m[1]]);
+    if ((m = s.match(/^\$iso:(\w+)$/))) { const x = val(m[1]); return x === OMIT ? OMIT : new Date(x).toISOString(); }
     if ((m = s.match(/^\$fy:(\w+)$/))) { const [y, mo] = String(values[m[1]]).split('-').map(Number); return mo >= 4 ? `FY ${y}-${String(y + 1).slice(-2)}` : `FY ${y - 1}-${String(y).slice(-2)}`; }
     if ((m = s.match(/^\$(\w+)\[0\]$/))) { const x = val(m[1]); return x === OMIT ? OMIT : [].concat(x)[0]; }
     if ((m = s.match(/^\$(\w+)$/))) return val(m[1]);
@@ -134,16 +137,28 @@ let schemas;
 before(async () => {
   process.env.KCONNECT_LEARNING = 'false';
   ({ answer } = await import('../../src/modules/kconnect/engine.js'));
-  const [T, G, L] = await Promise.all([
+  const [T, G, L, C, TM] = await Promise.all([
     import('../../src/validations/task.schema.js'),
     import('../../src/validations/goal.schema.js'),
     import('../../src/validations/leave.schema.js'),
+    import('../../src/validations/cxo.schema.js'),
+    import('../../src/validations/team.schema.js'),
   ]);
-  schemas = { T, G, L };
+  schemas = { T, G, L, C, TM };
 });
 
+/** What the controllers without a zod schema check (profile.controller / profileChangeRequest / follower). */
+const ok = (cond, message) => (cond ? { success: true } : { success: false, error: { issues: [{ path: [], message }] } });
+
 function validatorFor(method, p) {
-  const { T, G, L } = schemas;
+  const { T, G, L, C, TM } = schemas;
+  if (method === 'POST' && p === '/cxo/messages') return (b) => C.createCxoMessageSchema.safeParse(b);
+  if (method === 'POST' && /^\/team\/[^/$]+\/one-on-ones$/.test(p)) return (b) => TM.oneOnOneCreateSchema.safeParse(b);
+  if (method === 'POST' && /^\/team\/[^/$]+\/achievements$/.test(p)) return (b) => TM.achievementCreateSchema.safeParse(b);
+  if (method === 'POST' && /^\/profile\/[^/]+\/appreciations$/.test(p)) return (b) => ok(typeof b.details === 'string' && b.details.trim(), 'details is required');
+  if (/^\/profile\/change-requests\/[^/]+\/approve$/.test(p)) return (b) => ok(b.remarks === undefined || typeof b.remarks === 'string', 'remarks must be text');
+  if (/^\/profile\/change-requests\/[^/]+\/reject$/.test(p)) return (b) => ok(typeof b.rejectionReason === 'string' && b.rejectionReason.trim(), 'rejectionReason is required');
+  if (method === 'POST' && p === '/followers') return (b) => ok(['GOAL', 'TASK', 'CHECKPOINT'].includes(b.entityType) && typeof b.entityId === 'string' && !('userId' in b), 'entityType/entityId');
   if (/^\/leaves\/[^/]+\/(admin|manager)\/(approve|reject)$/.test(p)) {
     // The leave controllers build { action, comment } themselves from the body's comment.
     return (b) => L.approvalActionSchema.safeParse({ action: p.endsWith('approve') ? 'APPROVE' : 'REJECT', comment: b.comment });
@@ -174,6 +189,14 @@ test('contract: every body chat actions send passes the endpoint\'s own validati
     ['u1', 'create a goal "Ship v2" for Rohit and Anita by 31 March', {}],
     ['u7', 'extend CRM Data Migration goal by 5 days', {}],
     ['u7', 'add Anita to the CRM Data Migration goal', {}],
+    ['u2', 'tell the CMD that the cafeteria needs better lunch options', {}],
+    ['u2', 'send an anonymous concern to leadership about late night calls every week', {}],
+    ['u1', 'schedule a 1:1 with Rohit tomorrow at 4pm about the release plan', {}],
+    ['u1', 'record an achievement for Rohit: won the internal hackathon', {}],
+    ['u1', 'appreciate Rohit for fixing the search bug before the release', {}],
+    ['u1', 'approve all profile change requests', {}],
+    ['u1', 'reject all profile change requests', { comment: 'Please attach a cancelled cheque' }],
+    ['u1', 'follow the task run test import', {}],
   ];
   let checked = 0;
   for (const [who, text, extra] of cases) {
@@ -184,6 +207,8 @@ test('contract: every body chat actions send passes the endpoint\'s own validati
     const steps = [...(card.steps || []), ...(card.items || []).flatMap((i) => i.steps)];
     for (const s of steps) {
       const body = fill(s.body, values, card.fields);
+      // Path placeholders ("/team/$participant/…") must resolve to an id, like the browser does.
+      s.path = s.path.replace(/\$(\w+)/g, (_, k) => { assert.match(String(values[k] ?? ''), /^[A-Za-z0-9_-]{2,64}$/, `"${text}": path field ${k} is empty`); return values[k]; });
       if (s.optional && !Object.keys(body).length) continue;
       const v = validatorFor(s.method, s.path);
       assert.ok(v, `${s.method} ${s.path} has no validator mapping in this test`);
@@ -192,5 +217,5 @@ test('contract: every body chat actions send passes the endpoint\'s own validati
       checked += 1;
     }
   }
-  assert.ok(checked >= 13);
+  assert.ok(checked >= 21);
 });

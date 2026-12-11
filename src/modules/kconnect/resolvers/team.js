@@ -365,8 +365,9 @@ export async function personSummary(ctx) {
     followUps: [
       seesTasks ? followUp(`${person.label.split(' ')[0]}'s tasks`, `show tasks of ${person.label}`, [{ type: 'person', id: person.id }]) : null,
       seesTasks ? followUp(`How is ${person.label.split(' ')[0]} performing?`, `how is ${person.label} performing`, [{ type: 'person', id: person.id }]) : null,
+      followUp(`Schedule a 1:1`, `schedule a 1:1 with ${person.label}`, [{ type: 'person', id: person.id }]),
+      followUp(`Appreciate ${person.label.split(' ')[0]}`, `appreciate ${person.label}`, [{ type: 'person', id: person.id }]),
       seesTasks ? followUp(`When will ${person.label.split(' ')[0]} be free?`, `when will ${person.label} be free`, [{ type: 'person', id: person.id }]) : null,
-      followUp(`${person.label.split(' ')[0]}'s leave balance`, `leave balance of ${person.label}`, [{ type: 'person', id: person.id }]),
     ],
     context: { type: 'person', id: person.id, label: person.label },
     sources: ['Tasks', 'Goals', 'Leave & WFH'],

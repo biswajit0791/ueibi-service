@@ -8,6 +8,9 @@ import { and, mineTaskWhere } from '../data/scope.js';
 import { answer, followUp } from '../lib/answer.js';
 import { LINKS, OPEN_TASK_STATUSES, plural, pick, firstName, truncate, taskStatusPill, statusPill, listJoin } from '../lib/format.js';
 import { TtlCache } from '../lib/ttlCache.js';
+import { isLeadership } from '../../../lib/capabilities.js';
+import { TENANT_WIDE_GOVERNANCE_ROLES, APPROVAL_ELIGIBLE_ROLES } from '../../../services/profileApproval.service.js';
+import { cxoWhere } from './engage.js';
 import { kconnectConfig } from '../config.js';
 
 const summaryCache = new TtlCache({ ttlMs: kconnectConfig.summaryTtlMs, max: 5000 });
@@ -109,6 +112,53 @@ async function collectApprovals(ctx, { countsOnly = false } = {}) {
       select: { id: true, title: true, status: true, employeeId: true },
       orderBy: { updatedAt: 'asc' },
       item: (t) => ({ title: t.title, subtitle: ctx.directory.byId.get(t.employeeId)?.name, status: taskStatusPill(t.status), href: LINKS.tasks, ref: { type: 'task', id: t.id } }),
+    });
+  }
+
+  // Profile change requests: broad approvers see their visible people; everyone
+  // else only what is routed or delegated to them (profileApproval.service).
+  const role = String(user.role || '').toUpperCase();
+  const broadProfile = TENANT_WIDE_GOVERNANCE_ROLES.includes(role) || APPROVAL_ELIGIBLE_ROLES.includes(role);
+  sources.push({
+    key: 'profile',
+    label: 'Profile change requests',
+    icon: 'user',
+    href: LINKS.employeeRecords,
+    model: prisma.profileChangeRequest,
+    where: {
+      tenantId: scope.tenantId,
+      status: 'PENDING',
+      employeeId: { not: user.id },
+      OR: [{ assignedApproverId: user.id }, { delegatedToId: user.id }, ...(broadProfile ? [{ employeeId: { in: [...scope.team] } }] : [])],
+    },
+    select: { id: true, employeeId: true, sectionLabel: true, submittedAt: true },
+    orderBy: { submittedAt: 'asc' },
+    item: (r) => ({ title: ctx.directory.byId.get(r.employeeId)?.name || 'Employee', subtitle: `${r.sectionLabel} · ${ctx.clock.relativePast(r.submittedAt)}`, status: { label: 'Profile', tone: 'blue' }, href: LINKS.employeeRecords }),
+  });
+
+  sources.push({
+    key: 'peer-feedback',
+    label: 'Peer feedback to give',
+    icon: 'users',
+    href: LINKS.feedback,
+    model: prisma.peerNomination,
+    where: { tenantId: scope.tenantId, reviewerId: user.id, status: 'PENDING' },
+    select: { id: true, revieweeId: true, cycle: { select: { name: true } } },
+    orderBy: { createdAt: 'asc' },
+    item: (n) => ({ title: `Feedback for ${ctx.directory.byId.get(n.revieweeId)?.name || 'a colleague'}`, subtitle: n.cycle?.name, status: { label: 'To give', tone: 'orange' }, href: LINKS.feedback }),
+  });
+
+  if (isLeadership(user)) {
+    sources.push({
+      key: 'cxo',
+      label: 'Messages to leadership',
+      icon: 'inbox',
+      href: LINKS.cxo,
+      model: prisma.cxoMessage,
+      where: { ...cxoWhere(ctx), status: 'PENDING' },
+      select: { id: true, subject: true, category: true, isAnonymous: true, raisedById: true },
+      orderBy: { createdAt: 'asc' },
+      item: (m) => ({ title: m.subject, subtitle: m.isAnonymous ? 'Anonymous' : ctx.directory.byId.get(m.raisedById)?.name, status: { label: 'Awaiting reply', tone: 'orange' }, href: LINKS.cxo }),
     });
   }
 
@@ -257,6 +307,9 @@ export async function approvals(ctx) {
       // Act on the queue from here: each opens a confirmation card, nothing changes until confirmed.
       nonEmpty.some((g) => g.key === 'leave' || g.key === 'leave-hr') && followUp('Approve all pending leaves', 'approve all pending leaves'),
       nonEmpty.some((g) => g.key === 'goals') && followUp('Approve pending goals', 'approve all pending goals'),
+      nonEmpty.some((g) => g.key === 'profile') && followUp('Approve profile changes', 'approve all profile change requests'),
+      nonEmpty.some((g) => g.key === 'peer-feedback') && followUp('Feedback I owe', 'peer feedback i need to give'),
+      nonEmpty.some((g) => g.key === 'cxo') && followUp('Open CXO inbox', 'show my cxo messages'),
       followUp("Who's on leave today?", 'who is on leave today'),
       followUp('Team risk areas', 'show my team risk areas'),
       followUp("What's new for me?", "what's new"),

@@ -140,6 +140,11 @@ const CLIENT_ALLOWLIST = [
   ['POST', /^\/goals$/],
   ['PATCH', new RegExp(`^/tasks/${ID}(?:/status)?$`)],
   ['PATCH', new RegExp(`^/goals/${ID}$`)],
+  ['POST', /^\/cxo\/messages$/],
+  ['POST', new RegExp(`^/team/(?:${ID}|\\$\\w+)/(?:one-on-ones|achievements)$`)],
+  ['POST', new RegExp(`^/profile/change-requests/${ID}/(?:approve|reject)$`)],
+  ['POST', new RegExp(`^/profile/${ID}/appreciations$`)],
+  ['POST', /^\/followers$/],
 ];
 const steps = (card) => [...(card.steps || []), ...(card.items || []).flatMap((i) => i.steps)];
 function assertAllowed(card) {

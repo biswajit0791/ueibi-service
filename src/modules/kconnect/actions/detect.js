@@ -12,6 +12,12 @@ const LEAD_RE = /^(?:(?:hey|hi|hello|ok|okay)\s*,?\s+)?(?:k-?connect\s*,?\s*)?(?
 
 /** [pattern at the start, verb, implied status]. Order matters: longest first. */
 const VERBS = [
+  // Engagement commands first: "give kudos", "send a message", "set up a 1:1" would otherwise read as assign/create/update.
+  [/^(?:appreciate|praise|thank|recogni[sz]e|congratulate|(?:give|send)\s+(?:a\s+|some\s+)?(?:kudos|shout[- ]?outs?|appreciation|recognition))\b/, 'appreciate'],
+  [/^(?:schedule|book|set\s?up|arrange|plan|fix|organi[sz]e|create|add|start)\s+(?:an?\s+)?(?:new\s+)?(?:quick\s+)?(?:(?:\d{2,3}|half an|an|one)[- ]?(?:min|mins|minutes?|hours?|hr)\s+)?(?:1[:-]?1|1 1|one[- ]?on[- ]?one|1 ?on ?1|check[- ]?in|catch[- ]?up|sync|meeting)s?\b/, 'schedule'],
+  [/^(?:send|write|post|drop|raise|share|submit|escalate)\s+(?:an?\s+)?(?:anonymous\s+|quick\s+)?(?:message|note|suggestion|concern|question|feedback|ticket|idea)s?\b|^(?:tell|ask|inform|message|notify|write to|suggest to|escalate to)\s+(?:the\s+)?(?:leadership|management|top management|cmd|ceo|md|founders?|cxos?|directors?)\b/, 'message'],
+  [/^(?:record|log|add|note|capture)\s+(?:an?\s+)?(?:new\s+)?(?:achievement|award|accomplishment)s?\b/, 'record'],
+  [/^(?:follow|watch|subscribe to|start following)\b/, 'follow'],
   [/^(?:re-?assign|transfer|hand\s?over)\b/, 'reassign'],
   [/^(?:approve|accept|sanction|grant)\b/, 'approve'],
   [/^(?:reject|decline|deny|refuse|send back)\b/, 'reject'],
@@ -25,6 +31,7 @@ const VERBS = [
 ];
 
 const OBJECTS = [
+  [/\bprofile(?: change| update| edit)?s?\b|\bchange requests?\b/, 'profile'],
   [/\b(?:leaves?|wfh|work from home|time[- ]off|vacation|holiday request|leave requests?)\b/, 'leave'],
   [/\b(?:reviews?|submissions?)\b/, 'review'],
   [/\b(?:goals?|projects?|okrs?|initiatives?|objectives?)\b/, 'goal'],
@@ -111,6 +118,8 @@ export function detectCommand(raw, clock) {
     }
   }
   if (!verb) return null;
+  // "thank you", "thanks a lot" are small talk, not appreciation.
+  if (verb === 'appreciate' && /^thank\s+(?:you|u|so|a lot|very)\b/.test(head)) return null;
   // "update me on…", "give me…", "set me up…" are requests for information.
   if (/^\S+\s+(?:me|us)\b/.test(head) && verb !== 'approve' && verb !== 'reject') return null;
 
@@ -163,7 +172,7 @@ export function detectCommand(raw, clock) {
 
   let date = null;
   let shift = null;
-  if (verb !== 'approve' && verb !== 'reject') {
+  if (verb !== 'approve' && verb !== 'reject' && verb !== 'message' && verb !== 'appreciate') {
     shift = parseShift(lower);
     if (shift) cutter.cut(shift.text);
     else {

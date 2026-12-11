@@ -24,14 +24,17 @@
  */
 import { prisma } from '../../../lib/prisma.js';
 import { and, canSeePerson } from '../data/scope.js';
-import { searchWork, findPeopleInText } from '../data/search.js';
+import { searchWork } from '../data/search.js';
 import { answer, followUp, noticeCard } from '../lib/answer.js';
 import { LINKS, CLOSED_GOAL_STATUSES, plural, truncate, titleCase, firstName, listJoin, statusPill } from '../lib/format.js';
 import { kconnectConfig } from '../config.js';
 import { localIso, shiftDate, localToday, iso, escapeRe } from './dates.js';
 import { stripNames, trimEdges } from './detect.js';
+import {
+  PRIORITY_OPTIONS, capitalise, actionCard, done, nameOf, selfRef, peopleNamed, assignableOptions, formatRange, commentField, nothingWaiting, findTarget, whichOne, notFound,
+} from './common.js';
+import { planEngage, profileItems } from './engagePlan.js';
 
-const PRIORITY_OPTIONS = ['low', 'medium', 'high', 'critical'].map((v) => ({ value: v, label: titleCase(v) }));
 export const TASK_STATUS_OPTIONS = [
   { value: 'todo', label: 'To do' },
   { value: 'in_progress', label: 'In progress' },
@@ -51,119 +54,6 @@ export const GOAL_STAGES = {
 const MANAGER_STAGES = ['PENDING_APPROVAL', 'PENDING_MANAGER_REVIEW', 'SUBMITTED'];
 
 const GOAL_LINK_RE = /\b(?:under|in|into|for|on|to|against|part of)\s+(?:the\s+)?(?:goal|project|okr)\s+["“]?([^"”,;]+?)["”]?(?=\s+(?:for|to|by|due|with|priority|and|assign)\b|[,;]|$)|\b(?:under|in|into|for|against|part of)\s+(?:the\s+)?["“]?([^"”,;]+?)["”]?\s+(?:goal|project|okr)\b/i;
-
-/* ───────────────────────────── helpers ───────────────────────────── */
-
-const capitalise = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
-
-function actionCard(ctx, spec) {
-  return {
-    type: 'action',
-    id: `${ctx.seed}:${spec.kind}`,
-    tone: 'purple',
-    warnings: [],
-    fields: [],
-    ...spec,
-  };
-}
-
-function done(kind, result, context = null) {
-  if (context) result.context = context;
-  return { intent: `action.${kind}`, result };
-}
-
-function nameOf(ctx, id) {
-  return ctx.directory.byId.get(id)?.name || 'Employee';
-}
-
-function selfRef(ctx) {
-  return { type: 'person', id: ctx.user.id, label: nameOf(ctx, ctx.user.id), self: true };
-}
-
-/** Everyone named in the command that the caller may see; "me"/"myself" is the caller. */
-async function peopleNamed(ctx) {
-  const out = [];
-  if (ctx.person) out.push(ctx.person);
-  if (ctx.q.nameWords.length) {
-    for (const p of await findPeopleInText(ctx.scope, ctx.q.nameWords, ctx.q.text)) {
-      if (p.score >= 0.7 && !out.some((o) => o.id === p.id)) out.push(p);
-    }
-  }
-  if (/\b(?:me|myself)\b/.test(ctx.q.text) && !/^\s*(?:please\s+)?(?:give|show|tell)\s+me\b/.test(ctx.q.text)) out.unshift(selfRef(ctx));
-  return out;
-}
-
-/** People the caller may give work to: themselves plus their visible team. */
-function assignableOptions(ctx, { includeSelf = true } = {}) {
-  const { scope, directory, user } = ctx;
-  const opts = [];
-  if (includeSelf) opts.push({ value: user.id, label: `${nameOf(ctx, user.id)} (me)` });
-  const team = [...scope.team]
-    .map((id) => directory.byId.get(id))
-    .filter((p) => p && p.status !== 'EXITED')
-    .sort((a, b) => a.name.localeCompare(b.name))
-    .slice(0, 400);
-  for (const p of team) opts.push({ value: p.id, label: p.designation ? `${p.name} · ${truncate(p.designation, 24)}` : p.name });
-  return opts;
-}
-
-function formatRange(clock, start, end) {
-  const a = clock.formatDate(start);
-  const b = end ? clock.formatDate(end) : null;
-  return b && b !== a ? `${a} – ${b}` : a;
-}
-
-function financialYear(isoDate) {
-  const d = isoDate ? new Date(`${isoDate}T00:00:00Z`) : new Date();
-  const y = d.getUTCFullYear();
-  return d.getUTCMonth() >= 3 ? `FY ${y}-${String(y + 1).slice(-2)}` : `FY ${y - 1}-${String(y).slice(-2)}`;
-}
-
-function commentField(approve, reason) {
-  return {
-    key: 'comment',
-    label: approve ? 'Comment (optional)' : 'Reason',
-    type: 'textarea',
-    value: reason || '',
-    required: !approve,
-    placeholder: approve ? 'Add a note for the employee' : 'Say why, so they know what to change',
-  };
-}
-
-function nothingWaiting(kind, reply, followUps = []) {
-  return done(kind, answer({
-    reply,
-    followUps: [followUp('Show my pending approvals', 'show my pending approvals'), ...followUps],
-    sources: ['Approvals'],
-  }));
-}
-
-/** Record lookup for edits: a picked record, then "it", then the name in the command. */
-async function findTarget(ctx, cmd, types, people) {
-  if (ctx.explicitEntity && types.includes(ctx.explicitEntity.type)) return { hit: ctx.explicitEntity };
-  const others = people.filter((p) => !p.self);
-  const phrase = cmd.quoted || trimEdges(stripNames(cmd.phrase || '', others).replace(/\b(?:me|myself)\b/gi, ' '));
-  if ((!phrase || cmd.pronoun) && ctx.entity && types.includes(ctx.entity.type)) return { hit: ctx.entity };
-  if (!phrase) return { missing: true };
-  const hits = (await searchWork(ctx.scope, phrase, types, 4)).filter((h) => h.score >= 0.5);
-  if (!hits.length) return { notFound: phrase };
-  if (hits.length > 1 && hits[0].score < 0.98 && hits[0].score - hits[1].score < 0.08) return { ambiguous: hits, phrase };
-  return { hit: hits[0], phrase };
-}
-
-function whichOne(kind, ctx, hits) {
-  return done(kind, answer({
-    reply: 'I found more than one match. Which one did you mean?',
-    followUps: hits.slice(0, 4).map((h) => followUp(truncate(h.label, 40), ctx.q.raw, [{ type: h.type, id: h.id, label: h.label }])),
-  }));
-}
-
-function notFound(kind, ctx, phrase, what, verb = 'change') {
-  return done(kind, answer({
-    reply: `I couldn't find a ${what} called **${truncate(phrase, 50)}** that you can ${verb}. Check the name, or pick it with **#** in the message box.`,
-    followUps: [followUp(what === 'goal' ? 'Show my goals' : 'Show my open tasks', what === 'goal' ? 'show my goals' : 'show my open tasks')],
-  }));
-}
 
 /* ─────────────────────────── approvals ─────────────────────────── */
 
@@ -272,7 +162,7 @@ async function reviewItems(ctx, cmd, { ids = null, people = [] } = {}) {
   }));
 }
 
-const GROUP_WORD = { leave: 'leave request', goal: 'goal', review: 'task review' };
+const GROUP_WORD = { leave: 'leave request', goal: 'goal', review: 'task review', profile: 'profile change' };
 
 function decisionCard(ctx, cmd, items, { kind, what, checkAll, href }) {
   const approve = cmd.verb === 'approve';
@@ -282,7 +172,7 @@ function decisionCard(ctx, cmd, items, { kind, what, checkAll, href }) {
   const single = items.length === 1;
   const card = actionCard(ctx, {
     kind,
-    icon: groups.length === 1 && groups[0] === 'leave' ? 'calendar' : groups[0] === 'goal' ? 'target' : 'check',
+    icon: groups.length === 1 && groups[0] === 'leave' ? 'calendar' : groups.length === 1 && groups[0] === 'profile' ? 'user' : groups[0] === 'goal' ? 'target' : 'check',
     tone: approve ? 'green' : 'red',
     title: `${verbWord} ${single ? `this ${noun}` : plural(items.length, noun)}`,
     fields: [commentField(approve, cmd.reason)],
@@ -304,7 +194,7 @@ function decisionCard(ctx, cmd, items, { kind, what, checkAll, href }) {
   return done(kind, answer({
     reply,
     cards: [card],
-    sources: [...new Set(groups.map((g) => (g === 'leave' ? 'Leave & WFH' : g === 'goal' ? 'Goals' : 'Tasks')))],
+    sources: [...new Set(groups.map((g) => ({ leave: 'Leave & WFH', goal: 'Goals', profile: 'Employee Profile' })[g] || 'Tasks'))],
   }), single && first.ref ? first.ref : null);
 }
 
@@ -328,7 +218,14 @@ async function planDecision(ctx, cmd) {
     return decisionCard(ctx, cmd, items, { kind: 'leave.decide', what: `waiting on you${fromText}`, checkAll: cmd.all || forWhom.length > 0, href: LINKS.leaves });
   }
 
-  // 2. A specific goal or task: picked, "it", or named.
+  // 2. Profile change requests ("approve Rohan's profile update").
+  if (cmd.object === 'profile') {
+    const items = await profileItems(ctx, cmd, { people });
+    if (!items.length) return nothingWaiting('profile.decide', `No profile change requests${fromText} are waiting on you.`);
+    return decisionCard(ctx, cmd, items, { kind: 'profile.decide', what: `waiting on you${fromText}`, checkAll: cmd.all || forWhom.length > 0, href: LINKS.employeeRecords });
+  }
+
+  // 3. A specific goal or task: picked, "it", or named.
   let target = null;
   const wantsSpecific = cmd.quoted || cmd.phrase || cmd.pronoun || ctx.explicitEntity;
   if (wantsSpecific && !cmd.all) {
@@ -365,9 +262,9 @@ async function planDecision(ctx, cmd) {
     return decisionCard(ctx, cmd, items, { kind: 'task.decide', what: 'to decide', checkAll: true, href: LINKS.tasks });
   }
 
-  // 3. A kind of request, or everything waiting ("approve all", "approve Rohan's requests").
-  const kinds = cmd.object === 'goal' ? ['goal'] : cmd.object === 'task' || cmd.object === 'review' ? ['review'] : ['leave', 'goal', 'review'];
-  const lists = await Promise.all(kinds.map((k) => (k === 'leave' ? leaveItems(ctx, cmd, people) : k === 'goal' ? goalItems(ctx, cmd, { people }) : reviewItems(ctx, cmd, { people }))));
+  // 4. A kind of request, or everything waiting ("approve all", "approve Rohan's requests").
+  const kinds = cmd.object === 'goal' ? ['goal'] : cmd.object === 'task' || cmd.object === 'review' ? ['review'] : ['leave', 'goal', 'review', 'profile'];
+  const lists = await Promise.all(kinds.map((k) => (k === 'leave' ? leaveItems(ctx, cmd, people) : k === 'goal' ? goalItems(ctx, cmd, { people }) : k === 'profile' ? profileItems(ctx, cmd, { people }) : reviewItems(ctx, cmd, { people }))));
   const items = lists.flatMap((l) => l || []).slice(0, kconnectConfig.actionBatchLimit);
   const kind = kinds.length === 1 ? `${kinds[0] === 'review' ? 'task' : kinds[0]}.decide` : 'approvals.decide';
   if (!items.length) {
@@ -721,7 +618,10 @@ async function planChange(ctx, cmd) {
  *   one K-Connect can act on — the engine then answers it as a question.
  */
 export async function planAction(ctx, cmd) {
+  const engaged = ['message', 'schedule', 'appreciate', 'record', 'follow'].includes(cmd.verb) ? await planEngage(ctx, cmd) : undefined;
+  if (engaged !== undefined) return engaged;
   if (cmd.verb === 'approve' || cmd.verb === 'reject') return planDecision(ctx, cmd);
+  if (cmd.object === 'profile') return null; // profile edits are made on the Profile screen
   if (cmd.object === 'leave') return null; // applying for leave is a question flow ("how do I apply?")
 
   if (cmd.verb === 'create') {
