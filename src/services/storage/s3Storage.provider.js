@@ -5,6 +5,7 @@ import {
   GetObjectCommand,
   DeleteObjectCommand,
   HeadObjectCommand,
+  HeadBucketCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl as presignS3Url } from '@aws-sdk/s3-request-presigner';
 import {
@@ -51,6 +52,15 @@ export class S3StorageProvider {
         clientConfig.credentials = { accessKeyId, secretAccessKey };
       }
       this.client = new S3Client(clientConfig);
+    }
+  }
+
+  async checkConnection() {
+    try {
+      await this.client.send(new HeadBucketCommand({ Bucket: this.bucket }));
+      return { connected: true, bucket: this.bucket, region: this.region };
+    } catch (err) {
+      return { connected: false, bucket: this.bucket, region: this.region, error: err?.message || 'HeadBucket failed' };
     }
   }
 

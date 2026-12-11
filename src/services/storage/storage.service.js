@@ -47,6 +47,13 @@ export class StorageService {
     return this.providerType === 's3';
   }
 
+  async checkConnection() {
+    if (this.isS3() && typeof this.provider?.checkConnection === 'function') {
+      return this.provider.checkConnection();
+    }
+    return { connected: false, provider: this.providerType };
+  }
+
   /**
    * Validates file before passing to storage provider (used by task/entity attachments).
    */

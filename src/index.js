@@ -10,6 +10,7 @@ import { syncFromPostgres } from './services/galleryMongo.service.js';
 import { initChatKafkaConsumer } from './services/messageKafkaConsumer.service.js';
 import { initCxoKafkaConsumer } from './services/cxoKafka.service.js';
 import { syncMessagesFromPostgres } from './services/messageMongo.service.js';
+import { storageService } from './services/storage/storage.service.js';
 
 const server = createServer(app);
 initSocket(server);
@@ -84,13 +85,26 @@ server.listen(env.port, async () => {
     }
   })();
 
-  const [pgConnected, mongoConnected, kafkaReady] = await Promise.all([pgTask, mongoTask, kafkaTask]);
+  // ── AWS S3 Storage ──
+  const s3Task = (async () => {
+    if (!storageService.isS3()) return { enabled: false, connected: false };
+    const status = await storageService.checkConnection();
+    if (status.connected) {
+      console.log('s3 connection true');
+    } else {
+      console.warn('s3 connection false -', status.error);
+    }
+    return { enabled: true, ...status };
+  })();
+
+  const [pgConnected, mongoConnected, kafkaReady, s3Status] = await Promise.all([pgTask, mongoTask, kafkaTask, s3Task]);
 
   console.log('------------------------------------------------------');
   console.log(' 📦 Infrastructure Status:');
   console.log(`    - PostgreSQL Database:  ${pgConnected ? '🟢 ONLINE' : '🔴 OFFLINE'}`);
   console.log(`    - MongoDB Store:        ${mongoConnected ? '🟢 ONLINE' : '🔴 OFFLINE'}`);
   console.log(`    - Kafka Event Stream:   ${kafkaReady ? '🟢 ONLINE (Docker :9092)' : '🟡 FALLBACK DIRECT'}`);
+  console.log(`    - AWS S3 Storage:       ${!s3Status.enabled ? '⚪ LOCAL DISK' : s3Status.connected ? '🟢 s3 connection true' : '🔴 s3 connection false'}`);
   console.log('------------------------------------------------------');
   console.log(` 📜 Swagger Docs: http://localhost:${env.port}/api-docs`);
   console.log('======================================================\n');
