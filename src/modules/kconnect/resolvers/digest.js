@@ -253,8 +253,20 @@ export async function approvals(ctx) {
       title: 'Pending approvals',
       sections: (nonEmpty.length ? nonEmpty : groups.slice(0, 1)).map((g) => ({ key: g.key, label: g.label, icon: g.icon, count: g.count, tone: 'purple', items: g.items, href: g.href })),
     }],
-    followUps: [followUp("Who's on leave today?", 'who is on leave today'), followUp('Team risk areas', 'show my team risk areas'), followUp("What's new for me?", "what's new")],
+    followUps: [
+      // Act on the queue from here: each opens a confirmation card, nothing changes until confirmed.
+      nonEmpty.some((g) => g.key === 'leave' || g.key === 'leave-hr') && followUp('Approve all pending leaves', 'approve all pending leaves'),
+      nonEmpty.some((g) => g.key === 'goals') && followUp('Approve pending goals', 'approve all pending goals'),
+      followUp("Who's on leave today?", 'who is on leave today'),
+      followUp('Team risk areas', 'show my team risk areas'),
+      followUp("What's new for me?", "what's new"),
+    ],
     sources: ['Leave & WFH', 'Goals', 'Tasks', 'Offboarding', 'Onboarding'],
   });
 }
 
+
+/** After a change made through K-Connect: badges and approval counts are re-read. */
+export function forgetTenantSummary(tenantId) {
+  summaryCache.deletePrefix(`${tenantId}:`);
+}

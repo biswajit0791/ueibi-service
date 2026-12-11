@@ -131,3 +131,8 @@ export async function suggest(scope, type, query, limit = 8) {
   if (!q) return pool.slice(0, limit);
   return rankByTitle(q, pool, (x) => x.label, { limit, min: 0.3 }).map((m) => m.item);
 }
+
+/** After a change made through K-Connect: titles and statuses are re-read. */
+export function forgetTenantIndex(tenantId) {
+  indexCache.deletePrefix(`${tenantId}:`);
+}

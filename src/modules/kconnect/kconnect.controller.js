@@ -1,5 +1,5 @@
 import { askSchema, feedbackSchema, suggestSchema, summarySchema } from './kconnect.validation.js';
-import { answer, summary, insights as viewerInsights } from './engine.js';
+import { answer, summary, insights as viewerInsights, refresh as engineRefresh } from './engine.js';
 import { getScope } from './data/scope.js';
 import { suggest as suggestRecords } from './data/search.js';
 import * as learner from './learning/learner.js';
@@ -73,6 +73,19 @@ export async function insights(req, res, next) {
     const tzOffset = Number(req.query?.tzOffset);
     res.set('Cache-Control', 'private, no-store');
     return res.json(await viewerInsights({ user: req.user, tzOffset: Number.isFinite(tzOffset) ? tzOffset : 0 }));
+  } catch (err) {
+    return next(err);
+  }
+}
+
+/**
+ * POST /kconnect/refresh — a change confirmed in K-Connect just went through
+ * the regular API; drop the short-lived caches so answers show it at once.
+ */
+export async function refresh(req, res, next) {
+  try {
+    await engineRefresh({ user: req.user });
+    return res.json({ ok: true });
   } catch (err) {
     return next(err);
   }

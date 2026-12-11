@@ -12,6 +12,14 @@ const positive = (value, fallback) => {
 export const kconnectConfig = Object.freeze({
   /** Kill switch. Set KCONNECT_ENABLED=false to remove every /kconnect route. */
   enabled: String(process.env.KCONNECT_ENABLED ?? 'true').toLowerCase() !== 'false',
+  /**
+   * Chat actions ("approve Rohan's leave", "mark it done"). K-Connect only
+   * prepares them: the person confirms, and their browser calls the same
+   * endpoints the screens use. KCONNECT_ACTIONS=false turns commands back into questions.
+   */
+  actionsEnabled: String(process.env.KCONNECT_ACTIONS ?? 'true').toLowerCase() !== 'false',
+  /** Most records one confirmation card offers (bulk approvals). */
+  actionBatchLimit: positive(process.env.KCONNECT_ACTION_BATCH_LIMIT, 25),
   /** Questions per user per minute. */
   askLimitPerMinute: positive(process.env.KCONNECT_ASK_LIMIT_PER_MIN, 40),
   /** Typeahead + summary calls per user per minute. */

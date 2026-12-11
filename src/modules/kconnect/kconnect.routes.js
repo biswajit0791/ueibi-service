@@ -4,7 +4,7 @@ import { requireAuth } from '../../middleware/auth.js';
 import { requireTenant } from '../../middleware/tenantScope.js';
 import { checkModuleVisibility } from '../../middleware/moduleVisibility.js';
 import { kconnectConfig } from './config.js';
-import { ask, feedback, getSummary, insights, resetLearning, suggest } from './kconnect.controller.js';
+import { ask, feedback, getSummary, insights, refresh, resetLearning, suggest } from './kconnect.controller.js';
 
 const perUser = (limit) => rateLimit({
   windowMs: 60_000,
@@ -28,6 +28,7 @@ router.get('/kconnect/summary', perUser(kconnectConfig.lookupLimitPerMinute), ge
 router.get('/kconnect/suggest', perUser(kconnectConfig.lookupLimitPerMinute), suggest);
 router.post('/kconnect/feedback', perUser(kconnectConfig.lookupLimitPerMinute), feedback);
 router.get('/kconnect/insights', perUser(30), insights);
+router.post('/kconnect/refresh', perUser(kconnectConfig.lookupLimitPerMinute), refresh);
 router.delete('/kconnect/learning', perUser(5), resetLearning);
 
 export default router;

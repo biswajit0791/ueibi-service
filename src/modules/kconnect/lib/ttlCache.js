@@ -61,6 +61,11 @@ export class TtlCache {
     this.entries.delete(key);
   }
 
+  /** Drop every entry whose key starts with `prefix` (e.g. one tenant's). */
+  deletePrefix(prefix) {
+    for (const key of [...this.entries.keys()]) if (String(key).startsWith(prefix)) this.entries.delete(key);
+  }
+
   clear() {
     this.entries.clear();
   }

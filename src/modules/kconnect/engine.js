@@ -37,6 +37,10 @@ import * as analytics from './resolvers/analytics.js';
 import { extractFeatures, nameWordSet } from './learning/features.js';
 import { blend } from './learning/model.js';
 import * as learner from './learning/learner.js';
+import { detectCommand } from './actions/detect.js';
+import { planAction } from './actions/plan.js';
+import { forgetTenantIndex } from './data/search.js';
+import { forgetTenantWork } from './analytics/load.js';
 
 const CONFIDENT = 0.6;
 const PLAUSIBLE = 0.4;
@@ -136,6 +140,8 @@ async function resolveReferences(ctx, refs, context) {
   const resolved = (await Promise.all((refs || []).slice(0, 4).map((r) => resolveRef(ctx, r)))).filter(Boolean);
   ctx.person = resolved.find((r) => r.type === 'person') || null;
   ctx.entity = resolved.find((r) => r.type !== 'person') || null;
+  /** A record the person picked or tapped — commands act on it before any name guess. */
+  ctx.explicitEntity = ctx.entity;
 
   if (!ctx.person && q.nameWords.length) {
     const people = await findPeopleInText(scope, q.nameWords, q.text);
@@ -255,6 +261,35 @@ export async function answer({ user, text, refs = [], context = null, tzOffset =
 
   await resolveReferences(ctx, refs, context);
 
+  // Commands ("approve Rohan's leave", "mark it done") become a confirmation card.
+  if (kconnectConfig.actionsEnabled) {
+    const command = detectCommand(text, ctx.clock);
+    if (command) {
+      let planned = null;
+      try {
+        planned = await planAction(ctx, command);
+      } catch (err) {
+        console.error('[kconnect] action planning failed', JSON.stringify({ verb: command.verb, tenantId: user.tenantId, error: err?.message }));
+        planned = {
+          intent: 'action.failed',
+          result: shape({
+            reply: "I couldn't prepare that change right now. Nothing was changed — please try again in a moment.",
+            cards: [noticeCard('warning', 'Temporarily unavailable', 'The data source did not respond.')],
+          }),
+        };
+      }
+      if (planned) {
+        return {
+          id,
+          intent: planned.intent,
+          confidence: 1,
+          ...planned.result,
+          meta: { tookMs: Math.round(performance.now() - started), action: true },
+        };
+      }
+    }
+  }
+
   const ranked = classify(ctx.q, { ref: ctx.entity?.type || null, person: Boolean(ctx.person), context: ctx.contextType });
   const features = extractFeatures(ctx.q, directory);
 
@@ -332,6 +367,17 @@ export async function answer({ user, text, refs = [], context = null, tzOffset =
     ...result,
     meta: { tookMs, ...(learned ? { learned: true } : {}), ...(knowledgeHit ? { knowledge: true } : {}) },
   };
+}
+
+/**
+ * Called after a change confirmed in K-Connect succeeds, so the next answer
+ * (and everyone else's in the company) reads the new state instead of a
+ * minute-old cache.
+ */
+export async function refresh({ user }) {
+  forgetTenantIndex(user.tenantId);
+  forgetTenantWork(user.tenantId);
+  digestR.forgetTenantSummary(user.tenantId);
 }
 
 /** Launcher badge + welcome counts. */

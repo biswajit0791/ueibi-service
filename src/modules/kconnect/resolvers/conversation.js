@@ -16,6 +16,8 @@ export function categories(scope) {
     { key: 'people', label: 'HR & Team', icon: 'users', examples: leads ? ['Who in my team has high pending tasks?', 'New joiners status', 'Active exits'] : ['My onboarding progress', 'My appraisal status'] },
     leads && { key: 'insights', label: 'Leadership Insights', icon: 'chart', examples: ['How many ongoing projects?', 'Which projects will be delivered next week?', 'Who is performing best in my team?', 'Who will be free in the next 15 days?', 'Which projects will slip?'] },
     !leads && { key: 'me', label: 'My Performance', icon: 'chart', examples: ['How am I performing?', 'When will I be free?'] },
+    leads && { key: 'actions', label: 'Do It For Me', icon: 'zap', examples: ['Approve all pending leaves', 'Approve all pending goals', 'Create a task to review the vendor contract by Friday', 'Create a goal to launch the new website by 31 March'] },
+    !leads && { key: 'actions', label: 'Do It For Me', icon: 'zap', examples: ['Create a task to prepare the weekly report by Friday', 'Create a goal to finish my certification by 31 March'] },
     { key: 'policy', label: 'Policies', icon: 'shield', examples: ['Policies I have not accepted', 'Show me the leave policy'] },
   ].filter(Boolean);
 }
