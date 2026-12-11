@@ -2026,6 +2026,28 @@ model TenantSettings {
   officeImageUrl String?
   orgDescription String? @db.Text
 
+  /// Extended Company Profile fields (complementing Tenant & CompanyRegistration)
+  industry                    String?
+  companyType                 String?
+  cin                         String?
+  pan                         String?
+  gstin                       String?
+  establishmentDate           DateTime?
+  website                     String?
+  officialEmail               String?
+  officialPhone               String?
+  supportEmail                String?
+  registeredState             String?
+  registeredPostalCode        String?
+  registeredCountry           String?
+  corporateAddress            String?  @db.Text
+  corporateCity               String?
+  corporateState              String?
+  corporatePostalCode         String?
+  corporateCountry            String?
+  authorizedPersonName        String?
+  authorizedPersonDesignation String?
+
   /// Extra domains/subdomains (beyond the tenant's own registered
   /// Tenant.domainName, which is always implicitly allowed) that a milestone
   /// watcher email may belong to. Stored lowercase, no leading '@'.

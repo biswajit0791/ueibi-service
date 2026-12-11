@@ -1,5 +1,9 @@
 import { Router } from 'express';
 import {
+  getProfile,
+  patchProfile,
+} from '../controllers/companyProfile.controller.js';
+import {
   getSettings,
   patchSettings,
   getTopLevelEmployees,
@@ -15,6 +19,8 @@ import { logoUploadMiddleware } from '../middleware/logoUpload.js';
 
 const router = Router();
 
+router.get('/company/profile', requireAuth, requireTenant, checkModuleVisibility('company_profile'), getProfile);
+router.patch('/company/profile', requireAuth, requireTenant, authorize('HR', 'SUPER_ADMIN', 'CMD', 'ADMIN'), checkModuleVisibility('company_profile'), patchProfile);
 router.get('/company/settings', requireAuth, requireTenant, getSettings);
 router.patch('/company/settings', requireAuth, requireTenant, authorize('HR', 'SUPER_ADMIN', 'CMD', 'ADMIN'), checkModuleVisibility('company_settings'), patchSettings);
 router.post('/company/logo', requireAuth, requireTenant, authorize('HR', 'SUPER_ADMIN', 'CMD', 'ADMIN'), checkModuleVisibility('company_settings'), logoUploadMiddleware('logo'), uploadCompanyLogo);
