@@ -10,6 +10,33 @@ import { editDistance } from './fuzzy.js';
 
 const TIME_KEYS = ['today', 'tomorrow', 'thisweek', 'nextweek', 'thismonth'];
 
+const NUMBER_WORDS = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+  twelve: 12, fifteen: 15, twenty: 20, thirty: 30, sixty: 60, ninety: 90,
+};
+const HORIZON_RE = new RegExp(
+  `\\b(?:next|in|within|coming|over|for|during)\\s+(?:the\\s+)?(?:next\\s+|coming\\s+)?(\\d{1,3}|${Object.keys(NUMBER_WORDS).join('|')})\\s*(working\\s+|business\\s+|work\\s+)?(days?|weeks?|months?)\\b`,
+);
+
+/**
+ * "next 15 days", "within 2 weeks", "in 10 working days", "next fortnight"
+ * → { days (calendar), label, text }. Working days are converted at 5 per week.
+ */
+export function horizonOf(text) {
+  const fortnight = text.match(/\b(?:next|this|coming)?\s*fortnight\b|\b(?:next|coming) two weeks\b/);
+  if (fortnight) return { days: 14, label: 'the next 2 weeks', text: fortnight[0] };
+  const m = text.match(HORIZON_RE);
+  if (!m) return null;
+  const n = /^\d+$/.test(m[1]) ? Number(m[1]) : NUMBER_WORDS[m[1]];
+  if (!n) return null;
+  const unit = m[3].startsWith('week') ? 7 : m[3].startsWith('month') ? 30 : 1;
+  let days = n * unit;
+  if (m[2] && unit === 1) days = Math.ceil((n * 7) / 5);
+  days = Math.max(1, Math.min(120, days));
+  const unitLabel = unit === 7 ? 'week' : unit === 30 ? 'month' : `${m[2] ? 'working ' : ''}day`;
+  return { days, label: `the next ${n} ${unitLabel}${n === 1 ? '' : 's'}`, text: m[0] };
+}
+
 /** Words trimmed from the edges of a name phrase: "the CRM migration project" → "CRM migration". */
 const EDGE_WORDS = new Set([
   ...STOPWORDS,
@@ -70,11 +97,12 @@ const hasNameWord = (words) => words.some((w) => w.length >= 2 && !STOPWORDS.has
  *  2. whatever follows the last on/of/for/about/regarding
  *  3. leftover words that aren't vocabulary or filler
  */
-function extractSubject(base) {
+function extractSubject(base, subjectBase = base) {
   const quoted = base.match(/"([^"]{2,80})"/);
   if (quoted) return { phrase: quoted[1].trim(), source: 'quoted' };
 
-  const plain = base.replace(/[^a-z0-9\s&-]/g, ' ').replace(/\s+/g, ' ').trim();
+  // Recognised phrases ("who will be free", "next 15 days") are instructions, not record names.
+  const plain = subjectBase.replace(/[^a-z0-9\s&-]/g, ' ').replace(/\s+/g, ' ').trim();
   const words = plain.split(' ').filter(Boolean);
 
   for (let i = words.length - 2; i >= 0; i -= 1) {
@@ -106,7 +134,11 @@ export function parseQuestion(raw) {
     if (c) concepts.add(c);
   }
 
-  const { phrase, source } = extractSubject(base);
+  const horizon = horizonOf(base);
+  if (horizon) concepts.add('horizon');
+  let subjectBase = horizon ? base.replace(horizon.text, ' ') : base;
+  for (const [pattern] of PHRASES) subjectBase = subjectBase.replace(pattern, ' ');
+  const { phrase, source } = extractSubject(base, subjectBase);
   const pronoun = tokens.some((t) => PRONOUNS.has(t));
   const timeKey = TIME_KEYS.find((k) => concepts.has(k)) || null;
   const nameWords = base
@@ -124,6 +156,8 @@ export function parseQuestion(raw) {
     phraseSource: source,
     pronoun,
     timeKey,
+    /** { days, label } for "next 15 days"-style windows, else null. */
+    horizon,
     nameWords,
   };
 }

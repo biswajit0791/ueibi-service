@@ -11,7 +11,7 @@ entry in `roleHierarchy.service.js`, which the sidebar visibility needs.
 | GET | `/api/kconnect/summary?tzOffset=` | Launcher badge, welcome counts, "You often ask" and "Popular" chips |
 | GET | `/api/kconnect/suggest?type=work\|person\|policy&q=` | Composer `#` / `@` typeahead |
 | POST | `/api/kconnect/feedback` | `{ answerId, helpful }`, the 👍/👎 learning signal |
-| GET | `/api/kconnect/insights` | What has been learned (SUPER_ADMIN, ADMIN, CMD, HR) |
+| GET | `/api/kconnect/insights?tzOffset=` | What has been learned, for every member, filtered by rank and scope |
 | DELETE | `/api/kconnect/learning` | Forget the tenant's lessons (SUPER_ADMIN, ADMIN, CMD) |
 
 ## Layout
@@ -19,6 +19,8 @@ entry in `roleHierarchy.service.js`, which the sidebar visibility needs.
 - `data/`: scope (RBAC, mirrors the Goals/Tasks rules), directory, search index (all cached)
 - `resolvers/`: one function per topic. Every query is ANDed with the caller's scope.
 - `learning/`: the self-learning loop (described below)
+- `analytics/`: learned working profiles and the performance, availability and delivery-forecast models (pure)
+- `knowledge/`: platform knowledge trained on goals, tasks, milestones and comments
 - `engine.js`: orchestration. `answer()` is the only entry point.
 
 ## Company lexicon (learned from live data)
@@ -29,6 +31,37 @@ words to topics:
 
 Lexicon words are applied only when a question has no topic of its own, so they never override normal understanding.
 
+## Leadership analytics
+| Ask | Intent | How it's worked out |
+|---|---|---|
+| "How many ongoing projects?" | `project.portfolio` | Goals in scope, each forecast from its open tasks |
+| "Which projects will be delivered next week?" | `project.delivery` | Goals due in the window (next week, next N days…), with forecasts |
+| "Which projects will slip?" | `project.forecast` | Goals forecast to finish after their due date |
+| "Who is performing best / poorly?", "How am I performing?" | `team.performance` | Score 0–100: 40% on-time delivery, 25% manager rating, 20% output vs team, 15% overdue backlog. Small samples are shrunk toward the team. Trend compares the two halves of the window. |
+| "Who will be free in the next 15 days?", "When will Rohit be free?" | `team.availability` | Open tasks projected with each person's learned pace and parallel load, spread over working days, minus approved leave and company holidays. When nobody has room, says who frees up first. |
+
+Learned per person, from completed tasks (`analytics/model.js`):
+- pace: actual vs planned duration
+- parallel load: overlapping actual spans, or the current plan's overlap if that is higher
+- on-time rate and average rating
+
+Working days and holidays come from Company Settings. Goal detail answers include a delivery forecast.
+
+## Platform knowledge (`knowledge/corpus.js`)
+Retrained every `KCONNECT_KNOWLEDGE_TTL_MS` from goal and task titles, descriptions, tags, milestones and comments:
+- TF-IDF document vectors: a question can find work by its description or comments, not only by its title
+- associations from co-occurrence (PMI), used for query expansion
+- typo correction toward the company's own vocabulary
+
+Colleague names and numbers are dropped, and text stays in memory only.
+
+## Hierarchy
+- **Rank ceiling** (`data/scope.js`, `KCONNECT_RANK_CEILING`): K-Connect never answers about people ranked above the asker in Role Hierarchy (custom ranks respected). For example, an Admin or HR never sees the CMD's goals, tasks, performance or availability through the assistant. Work the asker is personally part of stays visible.
+- Knowledge lookups, topics and associations use only records the asker can open.
+- Each lesson records the most junior rank that taught it (`minRank`). Learned words are shown only to people at or above that rank, and lessons with no rank are shown to administrators only.
+- Usage totals and unanswered words are for administrators and HR. Reset is for SUPER_ADMIN, ADMIN and CMD.
+- Team performance and availability need people to lead and Task Board reach. Everyone else gets their own numbers.
+
 ## Self-learning
 | Signal | Lesson |
 |---|---|
@@ -37,6 +70,7 @@ Lexicon words are applied only when a question has no topic of its own, so they 
 | 👍 / 👎 | reinforces / weakens words → that topic |
 | "I didn't understand" | unknown words are listed for admins (never auto-used) |
 | Every answer | company "popular" topics and personal habits |
+| Rule-confident typed question (self-training) | its unknown words → that topic (weak, `KCONNECT_SELF_TRAIN_WEIGHT`) |
 
 How the model works: a per-tenant Naive Bayes over concept and unknown-word features, blended with the rules.
 Confident rules always win. Learning decides only the unsure cases and near-ties.
@@ -65,8 +99,13 @@ There is no Prisma migration. If Mongo is offline, learning pauses and answers k
 | `KCONNECT_LEARN_HALF_LIFE_DAYS` | `90` | How fast old lessons fade |
 | `KCONNECT_LEARN_DAILY_CAP` | `40` | Max lessons per person per day |
 | `KCONNECT_LEARN_MODEL_TTL_MS` | `300000` | How long a tenant model is kept before it is reloaded |
+| `KCONNECT_SELF_TRAIN_WEIGHT` | `0.2` | Weight of self-training lessons (0 turns it off) |
+| `KCONNECT_RANK_CEILING` | `true` | Hide people ranked above the asker |
+| `KCONNECT_KNOWLEDGE_TTL_MS` | `900000` | How often platform knowledge is retrained |
+| `KCONNECT_PERFORMANCE_DAYS` / `KCONNECT_PACE_DAYS` | `90` / `180` | History used for scores and pace learning |
+| `KCONNECT_AVAILABILITY_DAYS` | `15` | Default "who will be free" window |
 
 Frontend: set `VITE_KCONNECT_ENABLED=false` to hide the launcher, page and route.
 
 ## Tests
-`node --test tests/unit/kconnect.*.test.js`: NLU and lexicon (69), engine and scoping (35), learning (8). A read-only smoke test against the live DB is described in the PR.
+`node --test tests/unit/kconnect.*.test.js` (153 tests): NLU, engine, scoping and hierarchy, learning, analytics models and platform knowledge. A read-only smoke test against the live DB is described in the PR.

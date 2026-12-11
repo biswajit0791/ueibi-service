@@ -12,6 +12,7 @@ import {
 } from '../lib/format.js';
 import { windowFor } from '../lib/clock.js';
 import { has } from '../nlu/parse.js';
+import { forecastGoals, calendar } from './analytics.js';
 
 const DUE_ASC = [{ dueDate: { sort: 'asc', nulls: 'last' } }, { updatedAt: 'desc' }];
 const OPEN_DEP = { notIn: ['VERIFIED', 'CANCELLED', 'REJECTED'] };
@@ -94,14 +95,30 @@ export async function goalDetail(ctx, goalId) {
   const progress = clampPercent(goal.progress);
   const owner = goal.employee?.name || goal.assignments[0]?.employee?.name || goal.ownerManager?.name;
 
+  // Delivery forecast from open tasks and their owners' learned pace (best effort).
+  let fc = null;
+  try {
+    if (goal.status !== 'COMPLETED') {
+      const cal = await calendar(ctx);
+      const f = (await forecastGoals(ctx, [goal])).get(goal.id);
+      if (f && f.status !== 'unknown') fc = { ...f, when: f.projected != null ? clock.formatDate(cal.dateOf(f.projected)) : null };
+    }
+  } catch (err) {
+    console.warn('[kconnect] goal forecast skipped', err?.message);
+  }
+
   const sentences = [
     `Here's the latest on **${goal.title}**: it's **${pill.label}** at **${progress}%**${due ? `, due **${clock.formatDate(due)}** (${clock.relativeDue(due, { done: goal.status === 'COMPLETED' })})` : ''}.`,
   ];
   if (tasks.length) sentences.push(`${done} of ${plural(tasks.length, 'task')} ${done === 1 ? 'is' : 'are'} done${overdue ? `, and **${overdue} ${overdue === 1 ? 'is' : 'are'} overdue**` : ''}.`);
+  if (fc?.status === 'on_track' && fc.when) sentences.push(`At the current pace it should finish around **${fc.when}**, on time.`);
+  if (fc?.status === 'late') sentences.push(`Forecast: likely to finish around **${fc.when}**, ~${fc.slip} working ${fc.slip === 1 ? 'day' : 'days'} late.`);
+  if (fc?.status === 'at_risk') sentences.push(`Forecast: **at risk**${fc.when ? `, expected around ${fc.when}` : ', progress is behind the clock'}.`);
 
   const fields = [
     { label: 'Status', value: pill.label, tone: pill.tone },
     { label: 'Progress', value: `${progress}%` },
+    fc && { label: 'Forecast', value: fc.status === 'on_track' ? `On track${fc.when ? ` · ~${fc.when}` : ''}` : fc.status === 'late' ? `~${fc.slip}d late · ~${fc.when}` : fc.status === 'overdue' ? 'Overdue' : `At risk${fc.when ? ` · ~${fc.when}` : ''}`, tone: fc.status === 'on_track' ? 'green' : fc.status === 'at_risk' ? 'orange' : 'red' },
     owner && { label: 'Owner', value: owner },
     due && { label: 'Due', value: `${clock.formatDate(due)} · ${clock.relativeDue(due, { done: goal.status === 'COMPLETED' })}`, tone: clock.dayDiff(due) < 0 && goal.status !== 'COMPLETED' ? 'red' : undefined },
     goal.priority && { label: 'Priority', value: goal.priority[0].toUpperCase() + goal.priority.slice(1) },

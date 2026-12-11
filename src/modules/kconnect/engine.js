@@ -23,14 +23,18 @@ import { answer as shape, followUp, noticeCard } from './lib/answer.js';
 import { truncate } from './lib/format.js';
 import { getScope, getDirectory, canSeePerson, and } from './data/scope.js';
 import { getLexicon, applyLexicon } from './data/lexicon.js';
-import { searchWork, findPeopleInText } from './data/search.js';
+import { searchWork, findPeopleInText, visibleKeys } from './data/search.js';
+import { getKnowledge, searchCorpus, topicsFor } from './knowledge/corpus.js';
+import { loadWork } from './analytics/load.js';
+import { learnProfiles } from './analytics/model.js';
 import { kconnectConfig } from './config.js';
 import * as work from './resolvers/work.js';
 import * as team from './resolvers/team.js';
 import * as hr from './resolvers/hr.js';
 import * as digestR from './resolvers/digest.js';
 import * as talk from './resolvers/conversation.js';
-import { extractFeatures } from './learning/features.js';
+import * as analytics from './resolvers/analytics.js';
+import { extractFeatures, nameWordSet } from './learning/features.js';
 import { blend } from './learning/model.js';
 import * as learner from './learning/learner.js';
 
@@ -55,6 +59,11 @@ const HANDLERS = {
   'team.onleave': team.onLeave,
   'insights.highlights': team.highlights,
   'insights.delayedByDept': team.delayedByDepartment,
+  'project.portfolio': analytics.portfolio,
+  'project.delivery': analytics.delivery,
+  'project.forecast': analytics.forecast,
+  'team.performance': analytics.performance,
+  'team.availability': analytics.availability,
   'leave.balance': hr.leaveBalance,
   'leave.requests': hr.leaveRequests,
   'leave.apply': hr.leaveApply,
@@ -86,7 +95,15 @@ const INTENT_LABELS = {
   'policy.find': 'Show my policies',
   'insights.highlights': "This month's highlights",
   'insights.delayedByDept': 'Delayed goals by department',
+  'project.portfolio': 'Ongoing projects overview',
+  'project.delivery': 'Projects due next week',
+  'project.forecast': 'Which projects will slip?',
+  'team.performance': 'Who is performing best?',
+  'team.availability': 'Who will be free in the next 15 days?',
 };
+
+/** Topics only people leaders can use: never suggested to others. */
+const LEADERSHIP_INTENTS = new Set(['team.load', 'team.risk', 'team.onleave', 'team.performance', 'team.availability', 'insights.highlights', 'insights.delayedByDept', 'appraisal.pendingSelf']);
 
 /* ───────────────────── reference resolution ───────────────────── */
 
@@ -143,6 +160,32 @@ async function resolveReferences(ctx, refs, context) {
   }
 }
 
+/* ───────────────────────── platform knowledge ───────────────────────── */
+
+/**
+ * Goals/tasks whose descriptions, comments or milestones match the question —
+ * from the knowledge K-Connect trained on the company's text. Only records the
+ * caller may open are considered.
+ */
+async function knowledgeMatches(ctx, text, limit = 4) {
+  const names = nameWordSet(ctx.directory);
+  const [model, visible] = await Promise.all([getKnowledge(ctx.user.tenantId, names), visibleKeys(ctx.scope)]);
+  return searchCorpus(model, text, visible.keys, { limit, nameWords: names }).map((h) => ({ ...h, label: visible.titles.get(h.key) || '' }));
+}
+
+/** A single clear winner, or null. */
+function clearWinner(hits, minCoverage) {
+  const [a, b] = hits;
+  if (!a || a.coverage < minCoverage) return null;
+  if (b && b.coverage >= a.coverage - 0.05 && b.score >= a.score * 0.8) return null;
+  return a;
+}
+
+function explainMatch(result, hit) {
+  if (!hit?.matched?.length) return result;
+  return { ...result, reply: `${result.reply} (I matched this on ${hit.matched.slice(0, 3).map((m) => `“${m}”`).join(', ')} from what I've learned about this work.)` };
+}
+
 /* ───────────────────────── entity detail ───────────────────────── */
 
 async function entityDetail(ctx) {
@@ -156,7 +199,20 @@ async function entityDetail(ctx) {
   const types = q.concepts.has('goal') && !q.concepts.has('task') ? ['goal']
     : q.concepts.has('task') && !q.concepts.has('goal') ? ['task'] : ['goal', 'task'];
   const matches = await searchWork(scope, phrase, types, 5);
-  if (!matches.length) return work.notFound(phrase);
+  if (!matches.length) {
+    // Not in any title: look through descriptions, comments and milestones.
+    const hits = (await knowledgeMatches(ctx, phrase)).filter((h) => types.includes(h.type));
+    const hit = clearWinner(hits, 0.6);
+    if (hit) return explainMatch((hit.type === 'goal' ? await work.goalDetail(ctx, hit.id) : await work.taskDetail(ctx, hit.id)) || work.notFound(phrase), hit);
+    const options = hits.filter((h) => h.coverage >= 0.5).slice(0, 4);
+    if (options.length) {
+      return shape({
+        reply: `No title matches **${truncate(phrase, 40)}**, but these mention it. Which one did you mean?`,
+        followUps: options.map((m) => followUp(`${truncate(m.label, 34)} · ${m.type === 'goal' ? 'Goal' : 'Task'}`, `update on ${m.label}`, [{ type: m.type, id: m.id }])),
+      });
+    }
+    return work.notFound(phrase);
+  }
 
   const [best, second] = matches;
   const ambiguous = second && best.score < 0.95 && second.score >= 0.55 && best.score - second.score < 0.08 && best.label !== second.label;
@@ -213,6 +269,7 @@ export async function answer({ user, text, refs = [], context = null, tzOffset =
   }
 
   // Weak intent but a name-like phrase: maybe it's just a goal/task title ("CRM migration?").
+  let knowledgeHit = null;
   if (confidence < CONFIDENT && !learned && ctx.q.phrase && !ctx.person) {
     const hit = (await searchWork(scope, ctx.q.phrase, ['goal', 'task'], 1))[0];
     if (hit && hit.score >= 0.6) {
@@ -220,10 +277,23 @@ export async function answer({ user, text, refs = [], context = null, tzOffset =
       confidence = Math.max(confidence, hit.score);
     }
   }
+  // Still unsure: what the company's own text says ("the vendor KYC thing").
+  if (confidence < CONFIDENT && !learned && intent !== 'entity.detail' && !ctx.person && !ctx.entity && ctx.q.wordCount >= 2) {
+    try {
+      knowledgeHit = clearWinner(await knowledgeMatches(ctx, ctx.q.text), 0.75);
+    } catch (err) {
+      console.warn('[kconnect] knowledge lookup skipped', err?.message);
+    }
+    if (knowledgeHit) {
+      intent = 'entity.detail';
+      confidence = Math.min(0.8, 0.55 + 0.25 * knowledgeHit.coverage);
+      ctx.entity = { type: knowledgeHit.type, id: knowledgeHit.id, label: knowledgeHit.label };
+    }
+  }
 
   let result;
   try {
-    if (ctx.ambiguousPeople && !ctx.person && ['person.summary', 'leave.balance', 'exit', 'onboarding', 'task.list', 'goal.list', 'appraisal'].includes(intent)) {
+    if (ctx.ambiguousPeople && !ctx.person && ['person.summary', 'leave.balance', 'exit', 'onboarding', 'task.list', 'goal.list', 'appraisal', 'team.performance', 'team.availability'].includes(intent)) {
       result = shape({
         reply: 'I found more than one person with that name. Who did you mean?',
         followUps: ctx.ambiguousPeople.map((p) => followUp(`${p.label}${p.sub ? ` · ${truncate(p.sub, 20)}` : ''}`, ctx.q.raw, [{ type: 'person', id: p.id }])),
@@ -233,6 +303,7 @@ export async function answer({ user, text, refs = [], context = null, tzOffset =
       result = talk.fallbackAnswer(ctx, didYouMean(ranked, null));
     } else {
       result = await HANDLERS[intent](ctx);
+      if (knowledgeHit && intent === 'entity.detail') result = explainMatch(result, knowledgeHit);
       if (confidence < CONFIDENT) result.followUps = [...didYouMean(ranked, intent), ...result.followUps].slice(0, 4);
     }
   } catch (err) {
@@ -251,7 +322,7 @@ export async function answer({ user, text, refs = [], context = null, tzOffset =
   }
 
   if (!result.degraded) {
-    learner.observe({ user, answerId: id, features, intent, confidence, ranked, source, replyTo, learned });
+    learner.observe({ user, rank: scope.rank, answerId: id, features, intent, confidence, ranked, source, replyTo, learned });
   }
 
   return {
@@ -259,7 +330,7 @@ export async function answer({ user, text, refs = [], context = null, tzOffset =
     intent,
     confidence: Math.round(confidence * 100) / 100,
     ...result,
-    meta: { tookMs, ...(learned ? { learned: true } : {}) },
+    meta: { tookMs, ...(learned ? { learned: true } : {}), ...(knowledgeHit ? { knowledge: true } : {}) },
   };
 }
 
@@ -268,7 +339,8 @@ export async function summary({ user, tzOffset = 0 }) {
   const [scope, directory] = await Promise.all([getScope(user), getDirectory(user.tenantId)]);
   const ctx = { user, scope, directory, clock: makeClock(tzOffset), q: parseQuestion(''), seed: '' };
   const [counts, popular, mine] = await Promise.all([digestR.summary(ctx), learner.popular(user.tenantId), learner.habits(user)]);
-  const asChip = ({ intent }) => (INTENT_LABELS[intent] ? { label: INTENT_LABELS[intent], query: INTENT_LABELS[intent], intent } : null);
+  const usable = (intent) => scope.leadsPeople || !LEADERSHIP_INTENTS.has(intent);
+  const asChip = ({ intent }) => (INTENT_LABELS[intent] && usable(intent) ? { label: INTENT_LABELS[intent], query: INTENT_LABELS[intent], intent } : null);
   return {
     firstName: String(user.name || '').split(/\s+/)[0] || '',
     counts,
@@ -280,3 +352,51 @@ export async function summary({ user, tzOffset = 0 }) {
   };
 }
 
+
+/**
+ * "What K-Connect has learned", as this person may see it. Everyone gets the
+ * view; what it contains follows the hierarchy:
+ *   - their own learned working profile (pace, parallel work, on-time rate)
+ *   - topics and associations learned from the goals/tasks THEY can open
+ *   - words the company taught K-Connect, limited to lessons taught at or below their rank
+ *   - unanswered words, usage totals and reset: administrators / HR only
+ */
+export async function insights({ user, tzOffset = 0 }) {
+  const [scope, directory] = await Promise.all([getScope(user), getDirectory(user.tenantId)]);
+  const clock = makeClock(tzOffset);
+  const ctx = { user, scope, directory, clock, q: parseQuestion(''), seed: '' };
+  const names = nameWordSet(directory);
+  const [learned, model, visible, cal] = await Promise.all([
+    learner.insights(user.tenantId, { rank: scope.rank, isElevated: scope.isElevated }),
+    getKnowledge(user.tenantId, names),
+    visibleKeys(scope),
+    analytics.calendar(ctx),
+  ]);
+  const { done } = await loadWork(ctx, [user.id]);
+  const prof = learnProfiles(done.filter((t) => t.employeeId === user.id), cal).byPerson.get(user.id);
+  const known = topicsFor(model, visible.keys);
+  const mine = prof && prof.n >= 1 ? {
+    tasksLearnedFrom: prof.n,
+    pace: Math.round(prof.pace * 100) / 100,
+    parallel: Math.round(prof.parallel * 10) / 10,
+    onTimePct: prof.onTimeRaw == null ? null : Math.round(prof.onTimeRaw * 100),
+    avgRating: prof.qualityRaw == null ? null : Math.round(prof.qualityRaw * 10) / 10,
+  } : null;
+
+  const totals = learned.available && scope.isElevated ? learned.totals : null;
+  return {
+    ...learned,
+    totals,
+    topics: learned.available ? (learned.topics || []).filter((t) => scope.leadsPeople || !LEADERSHIP_INTENTS.has(t.intent)) : [],
+    viewer: { isElevated: scope.isElevated, leadsPeople: scope.leadsPeople, canReset: ['SUPER_ADMIN', 'ADMIN', 'CMD'].includes(scope.role) },
+    you: mine,
+    knowledge: {
+      trainedAt: model.trainedAt,
+      recordsYouCanSee: known.documents,
+      vocabulary: model.idf?.size || 0,
+      topics: known.topics,
+      associations: known.associations,
+      refreshMinutes: Math.round(kconnectConfig.knowledgeTtlMs / 60_000),
+    },
+  };
+}

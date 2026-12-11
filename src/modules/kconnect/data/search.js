@@ -52,6 +52,15 @@ function loadIndex(scope) {
   });
 }
 
+/** 'goal:id' / 'task:id' keys of every goal and task the caller may open. */
+export async function visibleKeys(scope) {
+  const index = await loadIndex(scope);
+  const keys = new Set();
+  for (const g of index.goals) keys.add(`goal:${g.id}`);
+  for (const t of index.tasks) keys.add(`task:${t.id}`);
+  return { keys, titles: new Map([...index.goals.map((g) => [`goal:${g.id}`, g.title]), ...index.tasks.map((t) => [`task:${t.id}`, t.title])]) };
+}
+
 /** Ranked goal/task matches for a phrase. types: ['goal','task'] */
 export async function searchWork(scope, phrase, types = ['goal', 'task'], limit = 5) {
   const index = await loadIndex(scope);

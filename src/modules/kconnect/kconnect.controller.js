@@ -1,5 +1,5 @@
 import { askSchema, feedbackSchema, suggestSchema, summarySchema } from './kconnect.validation.js';
-import { answer, summary } from './engine.js';
+import { answer, summary, insights as viewerInsights } from './engine.js';
 import { getScope } from './data/scope.js';
 import { suggest as suggestRecords } from './data/search.js';
 import * as learner from './learning/learner.js';
@@ -64,13 +64,15 @@ export async function feedback(req, res, next) {
   }
 }
 
-/** GET /kconnect/insights — what K-Connect has learned in this company (admins / HR). */
+/**
+ * GET /kconnect/insights — what K-Connect has learned. Open to every member;
+ * the content is filtered to what the caller's rank and scope allow.
+ */
 export async function insights(req, res, next) {
   try {
-    const scope = await getScope(req.user);
-    if (!scope.isElevated && !scope.isHr) return res.status(403).json({ error: 'Only administrators and HR can view assistant insights.' });
+    const tzOffset = Number(req.query?.tzOffset);
     res.set('Cache-Control', 'private, no-store');
-    return res.json(await learner.insights(req.user.tenantId));
+    return res.json(await viewerInsights({ user: req.user, tzOffset: Number.isFinite(tzOffset) ? tzOffset : 0 }));
   } catch (err) {
     return next(err);
   }

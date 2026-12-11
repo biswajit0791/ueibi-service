@@ -15,6 +15,7 @@ const lessonSchema = new mongoose.Schema({
   intent: { type: String, required: true, maxlength: 40 },
   weight: { type: Number, default: 0 },
   voters: { type: [String], default: [] }, // hashed user keys, never raw ids
+  minRank: { type: Number }, // most junior Role Hierarchy rank that taught it (visibility)
   updatedAt: { type: Date, default: Date.now },
 }, { collection: 'kconnect_lessons', versionKey: false });
 lessonSchema.index({ tenantId: 1, feature: 1, intent: 1 }, { unique: true });
@@ -62,7 +63,12 @@ function mongoAdapter() {
       await Lesson.bulkWrite(ops.map((o) => ({
         updateOne: {
           filter: { tenantId: o.tenantId, feature: o.feature, intent: o.intent },
-          update: { $inc: { weight: o.weight }, $addToSet: { voters: { $each: o.voters } }, $set: { updatedAt: new Date() } },
+          update: {
+            $inc: { weight: o.weight },
+            $addToSet: { voters: { $each: o.voters } },
+            $set: { updatedAt: new Date() },
+            ...(o.minRank != null ? { $min: { minRank: o.minRank } } : {}),
+          },
           upsert: true,
         },
       })), { ordered: false });
@@ -84,7 +90,7 @@ function mongoAdapter() {
         IntentStat.find({ tenantId }, { _id: 0 }).sort({ asked: -1 }).limit(40).lean(),
         Lesson.aggregate([
           { $match: { tenantId } },
-          { $project: { _id: 0, feature: 1, intent: 1, weight: 1, updatedAt: 1, voters: { $size: '$voters' } } },
+          { $project: { _id: 0, feature: 1, intent: 1, weight: 1, updatedAt: 1, minRank: 1, voters: { $size: '$voters' } } },
           { $sort: { weight: -1 } },
           { $limit: 200 },
         ]),
@@ -110,8 +116,9 @@ export function memoryAdapter() {
     async writeLessons(ops) {
       for (const o of ops) {
         const k = `${o.tenantId}|${o.feature}|${o.intent}`;
-        const row = lessons.get(k) || { tenantId: o.tenantId, feature: o.feature, intent: o.intent, weight: 0, voters: new Set() };
+        const row = lessons.get(k) || { tenantId: o.tenantId, feature: o.feature, intent: o.intent, weight: 0, voters: new Set(), minRank: null };
         row.weight += o.weight;
+        if (o.minRank != null) row.minRank = row.minRank == null ? o.minRank : Math.min(row.minRank, o.minRank);
         o.voters.forEach((v) => row.voters.add(v));
         row.updatedAt = new Date();
         lessons.set(k, row);

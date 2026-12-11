@@ -12,12 +12,19 @@
  *              and would cost one query per goal).
  *   tasks    — exactly visibleTaskWhere({ employeeId: 'all' }), the Task Board rule.
  *
+ * Rank ceiling (hierarchy): on top of those rules, K-Connect never answers
+ * about people ranked ABOVE the asker in the company's Role Hierarchy (e.g. an
+ * Admin or HR never sees the CMD's goals, tasks, performance or availability
+ * through the assistant). Work the asker is personally part of (assigned,
+ * created, owns as manager) stays visible. Toggle: KCONNECT_RANK_CEILING.
+ *
  * The tenant directory and each user's scope are cached for a few seconds so a
  * conversation doesn't recompute org-chart traversals on every question.
  */
 import { prisma } from '../../../lib/prisma.js';
 import { ELEVATED_ROLES, HR_ROLES, MANAGER_OR_ELEVATED_ROLES, PLATFORM_ROLES, hasRole } from '../../../lib/roles.js';
 import { visibleTaskWhere } from '../../../services/taskVisibility.service.js';
+import { getRoleRank, getProfileApprovalPolicy } from '../../../services/profileApproval.service.js';
 import { TtlCache } from '../lib/ttlCache.js';
 import { kconnectConfig } from '../config.js';
 
@@ -66,15 +73,23 @@ function downline(directory, userId) {
  */
 export function getScope(user) {
   return scopeCache.getOrLoad(`${user.tenantId}:${user.id}:${user.role}`, async () => {
-    const [directory, taskVisibility] = await Promise.all([
+    const [directory, taskVisibility, customRanks] = await Promise.all([
       getDirectory(user.tenantId),
       visibleTaskWhere({ user, tenantId: user.tenantId, employeeId: 'all' }),
+      loadCustomRanks(user.tenantId),
     ]);
 
     const role = String(user.role || '').toUpperCase();
     const isElevated = hasRole(role, ELEVATED_ROLES);
     const isHr = hasRole(role, HR_ROLES);
     const reports = downline(directory, user.id);
+    const rank = getRoleRank(role, customRanks);
+    const rankOf = (r) => getRoleRank(r, customRanks);
+
+    // People ranked above the asker: never surfaced by the assistant.
+    const above = new Set(kconnectConfig.rankCeiling
+      ? directory.people.filter((p) => p.id !== user.id && rankOf(p.role) > rank).map((p) => p.id)
+      : []);
 
     let team;
     if (isElevated) {
@@ -90,9 +105,15 @@ export function getScope(user) {
       team = new Set(reports);
     }
 
+    for (const id of above) team.delete(id);
+
     const teamIds = [...team];
+    const aboveIds = [...above];
+    const mineGoal = [{ employeeId: user.id }, { ownerManagerId: user.id }, { createdById: user.id }, { assignments: { some: { employeeId: user.id } } }];
     const goalWhere = isElevated
-      ? { tenantId: user.tenantId }
+      ? (aboveIds.length
+        ? { tenantId: user.tenantId, OR: [{ employeeId: null, assignments: { none: { employeeId: { in: aboveIds } } } }, { employeeId: { notIn: aboveIds } }, ...mineGoal] }
+        : { tenantId: user.tenantId })
       : {
         tenantId: user.tenantId,
         OR: [
@@ -107,12 +128,20 @@ export function getScope(user) {
       };
 
     // visibleTaskWhere only refuses a named *other* person; 'all' always yields a where.
-    const taskWhere = taskVisibility.where || { tenantId: user.tenantId, employeeId: user.id };
+    const baseTaskWhere = taskVisibility.where || { tenantId: user.tenantId, employeeId: user.id };
+    const taskWhere = aboveIds.length
+      ? and(baseTaskWhere, { OR: [{ employeeId: { notIn: aboveIds } }, { assigneeIds: { has: user.id } }] })
+      : baseTaskWhere;
 
     return {
       userId: user.id,
       tenantId: user.tenantId,
       role,
+      /** Role Hierarchy rank (higher = more senior). */
+      rank,
+      rankOf,
+      /** People ranked above the asker (hidden by the rank ceiling). */
+      above,
       isElevated,
       isHr,
       /** Has people to manage (direct/indirect reports or manager-level reach). */
@@ -129,6 +158,14 @@ export function getScope(user) {
       taskWhere,
     };
   });
+}
+
+async function loadCustomRanks(tenantId) {
+  try {
+    return (await getProfileApprovalPolicy(tenantId)).customRoleRanks;
+  } catch {
+    return null;
+  }
 }
 
 /** Colleagues the caller may ask about (self included). */
