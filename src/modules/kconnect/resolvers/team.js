@@ -76,8 +76,8 @@ export async function teamLoad(ctx) {
     }],
     followUps: [
       rows[0] ? followUp(`${rows[0].name.split(' ')[0]}'s tasks`, `show tasks of ${rows[0].name}`, [{ type: 'person', id: rows[0].id }]) : null,
+      followUp('Who will be free in the next 15 days?', 'who will be free in the next 15 days'),
       followUp('Team risk areas', 'show my team risk areas'),
-      followUp("Who's on leave today?", 'who is on leave today'),
     ],
     sources: ['Tasks', 'Team'],
   });
@@ -364,6 +364,8 @@ export async function personSummary(ctx) {
     ],
     followUps: [
       seesTasks ? followUp(`${person.label.split(' ')[0]}'s tasks`, `show tasks of ${person.label}`, [{ type: 'person', id: person.id }]) : null,
+      seesTasks ? followUp(`How is ${person.label.split(' ')[0]} performing?`, `how is ${person.label} performing`, [{ type: 'person', id: person.id }]) : null,
+      seesTasks ? followUp(`When will ${person.label.split(' ')[0]} be free?`, `when will ${person.label} be free`, [{ type: 'person', id: person.id }]) : null,
       followUp(`${person.label.split(' ')[0]}'s leave balance`, `leave balance of ${person.label}`, [{ type: 'person', id: person.id }]),
     ],
     context: { type: 'person', id: person.id, label: person.label },

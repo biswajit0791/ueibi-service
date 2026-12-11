@@ -19,6 +19,8 @@ const people = [
   { id: 'u3', name: 'Anita Desai', role: 'EMPLOYEE', status: 'ACTIVE', department: 'Engineering', designation: 'QA', managerId: 'u1' },
   { id: 'u4', name: 'Zubin Outsider', role: 'EMPLOYEE', status: 'ACTIVE', department: 'Finance', designation: 'Accountant', managerId: 'u9' },
   { id: 'u9', name: 'Farah Finance', role: 'MANAGER', status: 'ACTIVE', department: 'Finance', designation: 'Finance Manager', managerId: null },
+  { id: 'u7', name: 'Chitra Chairperson', role: 'CMD', status: 'ACTIVE', department: 'Leadership', designation: 'CMD', managerId: null },
+  { id: 'u8', name: 'Arun Admin', role: 'ADMIN', status: 'ACTIVE', department: 'Leadership', designation: 'Admin', managerId: 'u7' },
 ];
 
 const fixtures = {
@@ -35,7 +37,7 @@ const fixtures = {
   }],
   task: [{
     id: 't2', title: 'Run test import', status: 'in_progress', progress: 40, priority: 'high', dueDate: past, startDate: past,
-    updatedAt: past, assigneeIds: [], employeeId: 'u2', onHoldReason: null, isDependencyOf: null,
+    updatedAt: past, assigneeIds: [], employeeId: 'u2', onHoldReason: null, isDependencyOf: null, goalId: 'g1',
     goal: { id: 'g1', title: 'CRM Data Migration' }, milestones: [], sourceDependencies: [],
   }],
   taskDependency: [{ id: 'd1', title: 'API keys from IT', status: 'APPROVED', dueDate: past, dependencyType: 'pre', targetManager: { name: 'Farah Finance' }, sourceTask: { title: 'Run test import' }, requester: { name: 'Rohit Verma' } }],
@@ -70,8 +72,9 @@ globalThis.prisma = new Proxy(cache, { get: (t, k) => (typeof k === 'string' && 
 
 let answer;
 let summary;
+let insights;
 before(async () => {
-  ({ answer, summary } = await import('../../src/modules/kconnect/engine.js'));
+  ({ answer, summary, insights } = await import('../../src/modules/kconnect/engine.js'));
   // Run with the learning loop live (in-memory) so routing + scoping are verified with it on.
   const { _setAdapter, memoryAdapter } = await import('../../src/modules/kconnect/learning/storage.js');
   _setAdapter(memoryAdapter());
@@ -112,6 +115,16 @@ const QUESTIONS = [
   ['show sales target progress', 'comingsoon'],
   ['what can you do', 'help'],
   ['asdfgh qwerty', 'fallback'],
+  // Analytics
+  ['how many ongoing projects are in progress', 'project.portfolio'],
+  ['which projects will be delivered next week', 'project.delivery'],
+  ['which projects will slip', 'project.forecast'],
+  ['which team member is performing better', 'team.performance'],
+  ['who is performing poor', 'team.performance'],
+  ['how is Rohit performing', 'team.performance'],
+  ['how am I performing', 'team.performance'],
+  ['in next 15 days which team member will be free for new work', 'team.availability'],
+  ['when will Rohit be free', 'team.availability'],
 ];
 
 for (const [text, intent] of QUESTIONS) {
@@ -162,4 +175,62 @@ test('summary returns badge counts and categories', async () => {
   assert.equal(res.firstName, 'Asha');
   assert.equal(typeof res.counts.attention, 'number');
   assert.ok(res.categories.length >= 5);
+});
+
+test('analytics answers carry real cards', async () => {
+  const perf = await answer({ user: manager, text: 'who is performing best in my team', tzOffset: -330 });
+  assert.equal(perf.cards[0].type, 'table');
+  assert.ok(perf.cards[0].rows.every((r) => typeof r.score === 'number'));
+  const free = await answer({ user: manager, text: 'who will be free in the next 15 days', tzOffset: -330 });
+  assert.equal(free.cards[0].type, 'table');
+  assert.match(free.reply, /next 15 days/);
+  const port = await answer({ user: manager, text: 'how many ongoing projects', tzOffset: -330 });
+  assert.equal(port.cards[0].type, 'stats');
+  const detail = await answer({ user: manager, text: "What's the update on CRM migration project?", tzOffset: -330 });
+  assert.ok(detail.cards[0].fields.some((f) => f.label === 'Forecast'), 'goal detail includes a delivery forecast');
+});
+
+test('an employee gets their own numbers but never team rankings or availability', async () => {
+  const employee = { id: 'u2', tenantId: 't1', role: 'EMPLOYEE', name: 'Rohit Verma', department: 'Engineering' };
+  for (const text of ['who is performing poor', 'which team member will be free in next 15 days']) {
+    const res = await answer({ user: employee, text, tzOffset: -330 });
+    assert.equal(res.cards[0].tone, 'lock', text);
+  }
+  const self = await answer({ user: employee, text: 'how am I performing', tzOffset: -330 });
+  assert.equal(self.cards[0].type, 'stats');
+});
+
+test('rank ceiling: an admin never sees the CMD through the assistant', async () => {
+  const { getScope, _clearScopeCaches } = await import('../../src/modules/kconnect/data/scope.js');
+  _clearScopeCaches();
+  const admin = { id: 'u8', tenantId: 't1', role: 'ADMIN', name: 'Arun Admin', department: 'Leadership' };
+  const scope = await getScope(admin);
+  assert.ok(scope.above.has('u7'));
+  assert.ok(!scope.team.has('u7'));
+  assert.ok(JSON.stringify(scope.goalWhere).includes('"notIn":["u7"]'));
+  assert.ok(JSON.stringify(scope.taskWhere).includes('"notIn":["u7"]'));
+  const res = await answer({ user: admin, text: 'how is Chitra performing', tzOffset: -330 });
+  assert.ok(!res.reply.includes('Chitra'), res.reply);
+  const cmd = await getScope({ id: 'u7', tenantId: 't1', role: 'CMD', name: 'Chitra Chairperson' });
+  assert.ok(cmd.team.has('u8'), 'seniors still see juniors');
+});
+
+test('learning insights are open to everyone but filtered by rank', async () => {
+  const { storage } = await import('../../src/modules/kconnect/learning/storage.js');
+  await storage().writeLessons([
+    { tenantId: 't1', feature: 'w:sprint', intent: 'task.list', weight: 3, voters: ['a', 'b'], minRank: 40 },
+    { tenantId: 't1', feature: 'w:acquisition', intent: 'goal.list', weight: 3, voters: ['c', 'd'], minRank: 95 },
+  ]);
+  const employee = { id: 'u2', tenantId: 't1', role: 'EMPLOYEE', name: 'Rohit Verma', department: 'Engineering' };
+  const mine = await insights({ user: employee, tzOffset: -330 });
+  const words = mine.learnedWords.map((w) => w.word);
+  assert.ok(words.includes('sprint'));
+  assert.ok(!words.includes('acquisition'), 'a word only the CMD taught is hidden from employees');
+  assert.equal(mine.totals, null);
+  assert.equal(mine.viewer.canReset, false);
+  assert.deepEqual(mine.unansweredWords, []);
+  assert.ok(mine.knowledge && Array.isArray(mine.knowledge.topics));
+  const cmdView = await insights({ user: { id: 'u7', tenantId: 't1', role: 'CMD', name: 'Chitra' }, tzOffset: -330 });
+  assert.ok(cmdView.learnedWords.some((w) => w.word === 'acquisition'));
+  assert.equal(cmdView.viewer.canReset, true);
 });

@@ -73,6 +73,8 @@ export function makeClock(tzOffsetMinutes = 0, now = new Date()) {
 
   return {
     now,
+    /** ms to add to a UTC instant to read local wall-clock with UTC getters. */
+    shiftMs: shift,
     year,
     localHour,
     todayStart,

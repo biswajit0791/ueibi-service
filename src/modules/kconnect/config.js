@@ -35,4 +35,22 @@ export const kconnectConfig = Object.freeze({
   learnDailyCapPerUser: positive(process.env.KCONNECT_LEARN_DAILY_CAP, 40),
   /** How long a tenant's learned model is reused before reloading. */
   learnModelTtlMs: positive(process.env.KCONNECT_LEARN_MODEL_TTL_MS, 5 * 60_000),
+  /** Rule-confident typed questions teach their unknown words at this weight (self-training). 0 disables. */
+  selfTrainWeight: Number.isFinite(Number(process.env.KCONNECT_SELF_TRAIN_WEIGHT)) ? Math.max(0, Number(process.env.KCONNECT_SELF_TRAIN_WEIGHT)) : 0.2,
+
+  /* ── Hierarchy ── */
+  /**
+   * Never show anything about people ranked above the asker (Role Hierarchy ranks),
+   * even when the wider product rules would. Set KCONNECT_RANK_CEILING=false to turn off.
+   */
+  rankCeiling: String(process.env.KCONNECT_RANK_CEILING ?? 'true').toLowerCase() !== 'false',
+
+  /* ── Platform knowledge (trained from goals, tasks, comments, milestones) ── */
+  /** How often a company's knowledge (vocabulary, pace profiles) is retrained from live data. */
+  knowledgeTtlMs: positive(process.env.KCONNECT_KNOWLEDGE_TTL_MS, 15 * 60_000),
+  /** History used for performance and pace learning. */
+  performanceLookbackDays: positive(process.env.KCONNECT_PERFORMANCE_DAYS, 90),
+  paceLookbackDays: positive(process.env.KCONNECT_PACE_DAYS, 180),
+  /** Default horizon for "who will be free" when no window is given. */
+  availabilityDays: positive(process.env.KCONNECT_AVAILABILITY_DAYS, 15),
 });

@@ -11,7 +11,7 @@
  */
 import { has, hasAll } from './parse.js';
 
-export const DOMAIN = ['goal', 'task', 'milestone', 'leave', 'wfh', 'approval', 'onboarding', 'exit', 'appraisal', 'policy', 'sales', 'support', 'risk', 'load', 'insight', 'blocked', 'onleave'];
+export const DOMAIN = ['goal', 'task', 'milestone', 'leave', 'wfh', 'approval', 'onboarding', 'exit', 'appraisal', 'policy', 'sales', 'support', 'risk', 'load', 'insight', 'blocked', 'onleave', 'perform', 'free', 'deliver', 'forecast', 'portfolio', 'newwork'];
 const noDomain = (q) => !has(q, ...DOMAIN);
 
 /**
@@ -60,7 +60,9 @@ const INTENTS = [
         if (has(q, 'leave', 'wfh', 'policy', 'appraisal', 'onboarding', 'exit', 'approval', 'blocked', 'milestone', 'team', 'load', 'risk')) return 0.35;
         return 0.72 + subjecty;
       }
-      if (q.pronoun && (h.context === 'goal' || h.context === 'task') && has(q, 'update') && !has(q, 'blocked', 'milestone', 'task')) return 0.8;
+      if (q.pronoun && (h.context === 'goal' || h.context === 'task') && has(q, 'update', 'forecast') && !has(q, 'blocked', 'milestone', 'task')) return 0.8;
+      // "when will the CRM migration be done?" — a forecast about one named thing.
+      if (q.phrase && !h.person && has(q, 'forecast', 'deliver') && !has(q, 'team', 'free', 'perform', 'who')) return 0.66 + subjecty;
       return 0;
     },
   },
@@ -72,7 +74,8 @@ const INTENTS = [
     id: 'goal.list',
     score: (q, h) => {
       if (!has(q, 'goal') || h.ref) return 0;
-      if (has(q, 'department') || has(q, 'insight')) return 0.4;
+      if (has(q, 'department') || has(q, 'insight') || has(q, 'deliver', 'forecast', 'portfolio')) return 0.4;
+      if (has(q, 'howmany', 'active') && !has(q, 'me')) return 0.5;
       if (q.phrase && !h.person && (q.phraseSource !== 'residual' || has(q, 'update'))) return 0.45;
       return has(q, 'overdue', 'risk', 'pending', 'completed', 'team', 'me', 'update') ? 0.82 : 0.75;
     },
@@ -183,6 +186,64 @@ const INTENTS = [
   {
     id: 'insights.highlights',
     score: (q) => (has(q, 'insight') && !has(q, 'department') ? 0.84 : 0),
+  },
+  /* ── Analytics: portfolio, delivery, forecasts, performance, capacity ── */
+  {
+    id: 'project.portfolio',
+    score: (q, h) => {
+      if (h.ref || h.person) return 0;
+      if (!has(q, 'goal')) return has(q, 'portfolio') ? 0.86 : 0;
+      if (has(q, 'deliver', 'forecast', 'perform', 'free', 'blocked', 'milestone')) return 0.3;
+      const own = has(q, 'me') && !has(q, 'team');
+      if (has(q, 'howmany')) return own ? 0.6 : 0.9;
+      if (has(q, 'active', 'portfolio', 'insight')) return own ? 0.55 : 0.86;
+      return 0;
+    },
+  },
+  {
+    id: 'project.delivery',
+    score: (q, h) => {
+      if (h.ref === 'goal' || h.ref === 'task') return 0;
+      const timed = Boolean(q.timeKey || q.horizon);
+      if (has(q, 'deliver')) {
+        if (has(q, 'perform', 'free')) return 0.4;
+        return q.phrase && q.phraseSource !== 'residual' && !timed ? 0.5 : 0.9;
+      }
+      if (has(q, 'goal') && timed && has(q, 'due', 'completed')) return 0.88;
+      if (has(q, 'goal') && timed && !has(q, 'overdue', 'risk', 'pending', 'me')) return 0.8;
+      return 0;
+    },
+  },
+  {
+    id: 'project.forecast',
+    score: (q, h) => {
+      if (!has(q, 'forecast') || h.ref || h.person) return 0;
+      if (has(q, 'free', 'perform')) return 0.3;
+      if (q.phrase && !has(q, 'goal', 'task', 'team')) return 0.45; // a named thing → entity detail
+      return has(q, 'goal', 'deliver', 'overdue', 'task', 'risk') ? 0.9 : 0.7;
+    },
+  },
+  {
+    id: 'team.performance',
+    score: (q, h) => {
+      const ranked = has(q, 'rank') && (has(q, 'who', 'team') || h.person);
+      if (!has(q, 'perform') && !ranked) return 0;
+      if (has(q, 'appraisal')) return 0.3;
+      if (has(q, 'free', 'deliver', 'newwork')) return 0.4;
+      // "summarize this month's performance" is the monthly highlights card.
+      if (has(q, 'insight') && !has(q, 'who', 'rank', 'team', 'me') && !h.person) return 0.3;
+      if (has(q, 'goal') && !has(q, 'who', 'team', 'rank') && !h.person) return 0.5;
+      return 0.9;
+    },
+  },
+  {
+    id: 'team.availability',
+    score: (q) => {
+      if (has(q, 'free')) return has(q, 'leave', 'wfh') && !has(q, 'who') ? 0.3 : 0.93;
+      if (has(q, 'newwork') && has(q, 'who', 'team', 'load')) return 0.9;
+      if (has(q, 'load') && (q.horizon || has(q, 'forecast', 'newwork'))) return 0.9;
+      return 0;
+    },
   },
   {
     id: 'insights.delayedByDept',

@@ -12,6 +12,7 @@
  *  👎 on an answer                            words → that topic (weaken)
  *  "I didn't understand"                     unknown words logged for admins (never auto-used)
  *  Every answered question                   company "popular" topics + personal habits
+ *  Rule-confident typed question             its unknown words → that topic (weak; self-training)
  *
  * Guardrails
  *  - Learning only chooses WHICH topic answers; resolvers still enforce
@@ -23,6 +24,9 @@
  *  - Stored: short tokens + hashed user keys. Never the question text,
  *    record names, colleague names or numbers.
  *  - Per tenant: one company's lessons never affect another's.
+ *  - Hierarchical: each lesson remembers the most junior rank that taught it.
+ *    Learned words are shown to a person only when someone at or below their
+ *    rank taught them too, so a senior leader's vocabulary never leaks down.
  */
 import { createHash } from 'node:crypto';
 import { TtlCache } from '../lib/ttlCache.js';
@@ -57,7 +61,7 @@ export function userKey(user) {
 
 /* ─────────────────────────── teaching ─────────────────────────── */
 
-function teach(tenantId, features, intent, weight, voter) {
+function teach(tenantId, features, intent, weight, voter, rank) {
   if (!features?.length || (!LEARNABLE.has(intent) && intent !== UNKNOWN)) return false;
   if (weight > 0) {
     const used = dailyCap.get(voter) || 0;
@@ -67,9 +71,10 @@ function teach(tenantId, features, intent, weight, voter) {
   const list = intent === UNKNOWN ? features.filter((f) => f.startsWith('w:')) : features;
   for (const feature of list) {
     const key = `${tenantId}|${feature}|${intent}`;
-    const row = buffer.get(key) || { tenantId, feature, intent, weight: 0, voters: new Set() };
+    const row = buffer.get(key) || { tenantId, feature, intent, weight: 0, voters: new Set(), minRank: null };
     row.weight += weight;
     if (weight > 0) row.voters.add(voter);
+    if (weight > 0 && Number.isFinite(rank)) row.minRank = row.minRank == null ? rank : Math.min(row.minRank, rank);
     buffer.set(key, row);
   }
   if (buffer.size >= FLUSH_AT) flush().catch(noop);
@@ -109,7 +114,7 @@ export async function predictIntent(tenantId, features) {
 
 /**
  * Called after every answer (fire-and-forget).
- * @param {object} t  { user, answerId, features, intent, confidence, ranked, source, replyTo, learned }
+ * @param {object} t  { user, rank, answerId, features, intent, confidence, ranked, source, replyTo, learned }
  */
 export function observe(t) {
   if (!cfg.learningEnabled) return;
@@ -117,7 +122,7 @@ export function observe(t) {
   const tenantId = t.user.tenantId;
   const now = Date.now();
   const turn = {
-    answerId: t.answerId, tenantId, uk, features: t.features, intent: t.intent, confidence: t.confidence,
+    answerId: t.answerId, tenantId, uk, rank: t.rank, features: t.features, intent: t.intent, confidence: t.confidence,
     alternatives: (t.ranked || []).slice(0, 4).map((r) => r.id), at: now,
   };
   turns.set(t.answerId, turn);
@@ -129,7 +134,14 @@ export function observe(t) {
   const s = storage();
   s.bumpIntent(tenantId, t.intent, { asked: 1, ...(t.learned ? { learnedHits: 1 } : {}) }).catch(warn('stats'));
   if (LEARNABLE.has(t.intent)) s.bumpHabit(tenantId, uk, t.intent).then(() => habitCache.delete(uk)).catch(warn('habit'));
-  if (t.intent === 'fallback') teach(tenantId, t.features, UNKNOWN, 1, uk);
+  if (t.intent === 'fallback') teach(tenantId, t.features, UNKNOWN, 1, uk, t.rank);
+
+  // Self-training: when the rules are sure, the new words around them are probably
+  // ways of saying the same thing. Taught weakly, so only repeated use counts.
+  const unknownWords = (t.features || []).filter((f) => f.startsWith('w:'));
+  if (cfg.selfTrainWeight > 0 && t.source === 'typed' && !t.learned && t.confidence >= 0.85 && LEARNABLE.has(t.intent) && unknownWords.length) {
+    teach(tenantId, unknownWords, t.intent, cfg.selfTrainWeight, uk, t.rank);
+  }
 
   // Corrections: what the user did right after an unsure answer.
   const prev = prevId && turns.get(prevId);
@@ -138,9 +150,9 @@ export function observe(t) {
   if (!prevUnsure || !LEARNABLE.has(t.intent)) return;
 
   if (t.source === 'chip' && t.replyTo === prev.answerId && prev.alternatives.includes(t.intent)) {
-    teach(tenantId, prev.features, t.intent, 1, uk);
+    teach(tenantId, prev.features, t.intent, 1, uk, t.rank);
   } else if (t.source === 'typed' && t.confidence >= 0.6 && !t.learned) {
-    teach(tenantId, prev.features, t.intent, 0.5, uk);
+    teach(tenantId, prev.features, t.intent, 0.5, uk, t.rank);
   }
 }
 
@@ -153,7 +165,7 @@ export function feedback({ user, answerId, helpful }) {
   turn.rated = helpful;
   if (storage().online()) {
     storage().bumpIntent(turn.tenantId, turn.intent, helpful ? { helpful: 1 } : { unhelpful: 1 }).catch(warn('stats'));
-    if (cfg.learningEnabled && LEARNABLE.has(turn.intent)) teach(turn.tenantId, turn.features, turn.intent, helpful ? 0.5 : -0.75, uk);
+    if (cfg.learningEnabled && LEARNABLE.has(turn.intent)) teach(turn.tenantId, turn.features, turn.intent, helpful ? 0.5 : -0.75, uk, turn.rank);
   }
   return { ok: true };
 }
@@ -185,7 +197,11 @@ export async function habits(user, limit = 3) {
 
 /* ─────────────────────────── governance ─────────────────────────── */
 
-export async function insights(tenantId) {
+/**
+ * What K-Connect has learned, as this viewer may see it.
+ * @param {object} viewer  { rank, isElevated }  learned words are limited to ones taught at or below their rank
+ */
+export async function insights(tenantId, viewer = { rank: Infinity, isElevated: true }) {
   if (!storage().online()) return { available: false };
   await flush().catch(noop);
   const { intents, lessons } = await storage().insights(tenantId);
@@ -193,7 +209,9 @@ export async function insights(tenantId) {
   const asked = sum('asked');
   const misses = intents.find((r) => r.intent === 'fallback')?.asked || 0;
   const rated = sum('helpful') + sum('unhelpful');
-  const vocab = (rows) => rows.map((l) => ({
+  // Lessons from before ranks were recorded are shown to administrators only.
+  const visibleToViewer = (l) => (l.minRank == null ? Boolean(viewer.isElevated) : l.minRank <= viewer.rank);
+  const vocab = (rows) => rows.filter(visibleToViewer).map((l) => ({
     word: l.feature.slice(2),
     intent: l.intent,
     strength: Math.round(l.weight * 10) / 10,
@@ -212,8 +230,8 @@ export async function insights(tenantId) {
     topics: intents.filter((r) => r.intent !== 'fallback').slice(0, 12)
       .map((r) => ({ intent: r.intent, asked: r.asked, helpful: r.helpful || 0, unhelpful: r.unhelpful || 0 })),
     learnedWords: vocab(lessons.filter((l) => l.intent !== UNKNOWN && l.feature.startsWith('w:'))).slice(0, 40),
-    unansweredWords: vocab(lessons.filter((l) => l.intent === UNKNOWN && l.voters >= 2)).slice(0, 25),
-    policy: { minPeople: cfg.learnMinVoters, halfLifeDays: cfg.learnHalfLifeDays, dailyCapPerUser: cfg.learnDailyCapPerUser },
+    unansweredWords: viewer.isElevated ? vocab(lessons.filter((l) => l.intent === UNKNOWN && l.voters >= 2)).slice(0, 25) : [],
+    policy: { minPeople: cfg.learnMinVoters, halfLifeDays: cfg.learnHalfLifeDays, dailyCapPerUser: cfg.learnDailyCapPerUser, selfTraining: cfg.selfTrainWeight > 0 },
   };
 }
 

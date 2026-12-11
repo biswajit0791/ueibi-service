@@ -9,6 +9,15 @@
 
 /** Multi-word phrases, rewritten before tokenising. Order matters (longest first). */
 export const PHRASES = [
+  // Forecasting, delivery, performance and capacity (analytics)
+  [/\b(will|would|going to|likely to|expected to|gonna) (be )?(late|delayed|slip|slipping|miss|overrun)\b|\bwill slip\b|\blikely (late|to slip)\b/g, ' _forecast overdue '],
+  [/\bwhen will\b|\bby when\b/g, ' _forecast '],
+  [/\bwho (will be|would be|is|are|'s|can be|might be|gets?) (free|available|idle)\b|\b(free|available) (for|to take)\b|\btake (up|on) (new|more|extra|additional)\b|\b(has|have|with) (bandwidth|capacity|room|spare time)\b|\bspare (time|capacity|bandwidth)\b|\bon (the )?bench\b/g, ' who _free '],
+  [/\b(new|more|extra|additional) (work|tasks?|projects?|assignments?)\b/g, ' _newwork '],
+  [/\bin progress\b|\bon ?going\b|\bunder ?way\b|\bin flight\b/g, ' _active '],
+  [/\bgo(ing)? ?live\b|\broll ?out\b/g, ' deliver '],
+  [/\b(best|top|star|strongest|highest|good|great) performers?\b|\bperforming (well|better|best|great|good|strongly)\b|\bdoing (well|great|best)\b/g, ' _perform _rank _best '],
+  [/\b(poor|low|lowest|worst|weak|weakest|bad) performers?\b|\bperforming (poor(ly)?|badly|worse|worst|low|weakly)\b|\bunder ?perform(ing|ers?|ance)?\b|\bnot performing\b|\bneeds? (support|improvement)\b|\bstruggling\b/g, ' _perform _rank _worst '],
   [/\bwhat'?s new\b|\bwhat is new\b|\bwhat did i miss\b|\bany updates? for me\b|\bcatch me up\b|\bmy day\b|\bbrief me\b|\bwhat'?s up\b/g, ' _whatsnew '],
   [/\bwhat can you do\b|\bhow (do|does) (this|it|you) work\b|\bwhat do you do\b/g, ' help '],
   [/\bgood (morning|afternoon|evening|day)\b/g, ' hello '],
@@ -27,7 +36,7 @@ export const PHRASES = [
   [/\bthis week\b/g, ' _thisweek '],
   [/\bnext week\b/g, ' _nextweek '],
   [/\bthis month\b/g, ' _thismonth '],
-  [/\bhow many\b|\bhow much\b/g, ' _howmany '],
+  [/\bhow many\b|\bhow much\b|\bnumber of\b|\bcount of\b|\btotal (no\.? of |number of )?/g, ' _howmany '],
   [/\bremind me\b/g, ' reminder '],
   [/\bby department\b|\bacross departments?\b|\bdepartment wise\b|\bdept wise\b/g, ' department '],
 ];
@@ -38,7 +47,7 @@ const WORD_TABLE = {
   task: ['task', 'tasks', 'todo', 'todos', 'deliverable', 'deliverables', 'assignment', 'assignments', 'work'],
   milestone: ['milestone', 'milestones', 'checkpoint', 'checkpoints'],
   due: ['due', 'deadline', 'deadlines', 'upcoming'],
-  overdue: ['overdue', 'late', 'delayed', 'delay', 'delays', 'slipping', 'behind', 'missed', 'lagging'],
+  overdue: ['overdue', 'late', 'delayed', 'delay', 'delays', 'slipping', 'slip', 'slips', 'slipped', 'behind', 'missed', 'lagging'],
   blocked: ['blocked', 'blocking', 'blocker', 'blockers', 'dependency', 'dependencies', 'dependent', 'stuck'],
   leave: ['leave', 'leaves', 'vacation', 'pto', 'holiday', 'casual', 'sick', 'earned', 'privilege'],
   wfh: ['wfh', 'remote'],
@@ -47,7 +56,7 @@ const WORD_TABLE = {
   pending: ['pending', 'outstanding', 'open', 'unfinished', 'incomplete'],
   request: ['request', 'requests', 'application', 'applications', 'applied'],
   apply: ['apply', 'applying', 'book', 'raise'],
-  team: ['team', 'teams', 'reportee', 'reportees', 'reports', 'subordinates', 'directs', 'squad', 'members', 'everyone'],
+  team: ['team', 'teams', 'reportee', 'reportees', 'reports', 'subordinates', 'directs', 'squad', 'members', 'member', 'everyone', 'people', 'staff', 'resources', 'resource', 'employees', 'colleagues'],
   onboarding: ['onboarding', 'onboard', 'joiner', 'joiners', 'joinee', 'joinees', 'induction'],
   exit: ['exit', 'exits', 'offboarding', 'offboard', 'resignation', 'resignations', 'resigned', 'resign', 'relieving', 'clearance', 'clearances', 'fnf', 'separation'],
   appraisal: ['appraisal', 'appraisals', 'apprisal', 'review', 'reviews', 'rating', 'ratings', 'increment', 'hike'],
@@ -60,7 +69,14 @@ const WORD_TABLE = {
   risk: ['risk', 'risks', 'risky', 'concern', 'concerns', 'issue', 'issues', 'problem', 'problems', 'escalate'],
   load: ['workload', 'load', 'busy', 'busiest', 'overloaded', 'capacity', 'bandwidth'],
   department: ['department', 'departments', 'dept', 'depts', 'division', 'divisions'],
-  insight: ['insight', 'insights', 'highlight', 'highlights', 'summary', 'summarize', 'summarise', 'overview', 'metrics', 'stats', 'statistics', 'analytics', 'performance', 'dashboard', 'snapshot'],
+  insight: ['insight', 'insights', 'highlight', 'highlights', 'summary', 'summarize', 'summarise', 'overview', 'metrics', 'stats', 'statistics', 'analytics', 'dashboard', 'snapshot'],
+  perform: ['perform', 'performs', 'performing', 'performance', 'performer', 'performers', 'performed', 'productivity', 'productive', 'efficiency', 'efficient', 'scorecard'],
+  rank: ['best', 'top', 'better', 'worst', 'worse', 'poor', 'poorly', 'weakest', 'strongest', 'star', 'stars', 'rank', 'ranking', 'rankings', 'leaderboard', 'compare', 'comparison', 'lowest', 'highest'],
+  free: ['free', 'idle', 'bench', 'availability', 'spare', 'freed', 'unoccupied', 'underutilized', 'underutilised', 'underloaded'],
+  deliver: ['deliver', 'delivering', 'delivery', 'deliveries', 'ship', 'shipping', 'release', 'releases', 'releasing', 'launch', 'launches', 'launching', 'golive', 'handover', 'rollout'],
+  forecast: ['forecast', 'forecasts', 'predict', 'prediction', 'predictions', 'predicted', 'projection', 'projections', 'eta', 'etas', 'estimate', 'estimated', 'expected', 'likely', 'outlook'],
+  active: ['ongoing', 'active', 'running', 'live', 'wip', 'inflight', 'progressing'],
+  portfolio: ['portfolio', 'portfolios'],
   hello: ['hi', 'hello', 'hey', 'hola', 'namaste', 'greetings', 'yo'],
   thanks: ['thanks', 'thx', 'ty', 'cheers', 'great', 'awesome', 'perfect', 'cool', 'nice', 'ok', 'okay'],
   help: ['help', 'commands', 'options', 'capabilities', 'menu', 'guide'],
@@ -85,6 +101,9 @@ export const STOPWORDS = new Set([
   'up', 'so', 'far', 'yet', 'still', 'just', 'also', 'more', 'than', 'about', 'detail', 'details', 'info',
   'information', 'whole', 'entire', 'from', 'into', 'over', 'per', 's', 'name', 'named', 'called',
   'day', 'days', 'week', 'weeks', 'month', 'months', 'year', 'years', 'yesterday', 'morning', 'evening', 'pm', 'am',
+  'next', 'coming', 'within', 'last', 'past', 'fortnight', 'working', 'business', 'take', 'taking', 'room', 'well', 'good',
+  'bad', 'great', 'under', 'new', 'more', 'extra', 'additional', 'going', 'gonna', 'someone', 'somebody', 'anyone', 'one',
+  'most', 'least', 'right', 'among',
 ]);
 
 const WORDS = new Map();
