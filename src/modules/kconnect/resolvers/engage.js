@@ -145,7 +145,11 @@ export async function feedbackMine(ctx) {
   return answer({
     reply: parts.length ? `${parts.join(', and ')}.`.replace(/^./, (c) => c.toUpperCase()) : 'No peer feedback is pending from you, and none has come in for you yet.',
     cards,
-    followUps: [followUp('My appraisal status'), followUp('How am I performing?', 'how am i performing')],
+    followUps: [
+      pending[0] ? followUp(`Give feedback to ${firstName(nameOf(ctx, pending[0].revieweeId))}`, `give feedback to ${nameOf(ctx, pending[0].revieweeId)}`) : null,
+      followUp('My appraisal status'),
+      followUp('How am I performing?', 'how am i performing'),
+    ],
     sources: ['360 Feedback'],
   });
 }

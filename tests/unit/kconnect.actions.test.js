@@ -145,6 +145,14 @@ const CLIENT_ALLOWLIST = [
   ['POST', new RegExp(`^/profile/change-requests/${ID}/(?:approve|reject)$`)],
   ['POST', new RegExp(`^/profile/${ID}/appreciations$`)],
   ['POST', /^\/followers$/],
+  ['POST', /^\/leaves$/],
+  ['POST', new RegExp(`^/leaves/${ID}/cancel$`)],
+  ['PATCH', new RegExp(`^/performance-reviews/${ID}/self$`)],
+  ['POST', /^\/appraisals\/submit$/],
+  ['POST', new RegExp(`^/peer-nominations/${ID}/feedback$`)],
+  ['POST', new RegExp(`^/policies/${ID}/sign$`)],
+  ['POST', new RegExp(`^/(?:tasks|goals)/${ID}/comments$`)],
+  ['PATCH', /^\/notifications\/read-all$/],
 ];
 const steps = (card) => [...(card.steps || []), ...(card.items || []).flatMap((i) => i.steps)];
 function assertAllowed(card) {

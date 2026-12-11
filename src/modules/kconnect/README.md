@@ -77,8 +77,15 @@ Commands such as "approve all pending leaves", "reject Tanvi's leave because of 
 | Appreciate someone in your team | `POST /profile/:id/appreciations` (pending approval unless you are their manager or HR) |
 | Record an achievement | `POST /team/:employeeId/achievements` |
 | Follow a goal or task | `POST /followers` (the server adds the user) |
+| Apply for leave / WFH ("apply for casual leave 15–17 Dec for a family function", "wfh tomorrow", "half day tomorrow afternoon", "take next week off") | `POST /leaves`. Preview uses leave.service's own duration and balance; warns on low balance (and suggests a type that covers it), notice period, half-day rules, max consecutive days and your own overlapping requests; managers see which reports are away. Leave needing a document is sent to the screen |
+| Withdraw a pending leave / WFH | `POST /leaves/:id/cancel` (approved leave → ask the manager to revoke) |
+| Guided self-appraisal ("fill my self appraisal", "start…" = draft) | `PATCH /performance-reviews/:id/self` (or `POST /appraisals/submit` when no review exists yet). One 1–5 rating per active parameter of the review's cycle, prior scores kept, accomplishments drafted from tasks/goals/achievements of the period, "Submit now" tick switches Submit ↔ Save draft. Locked reviews and unopened periodic windows (`lib/appraisalPeriods.js`) get no card |
+| Give peer feedback | `POST /peer-nominations/:id/feedback`. Names are matched only against people who asked *you* |
+| Accept a policy | `POST /policies/:id/sign` with an explicit, required read-and-agree tick; one policy per acceptance |
+| Comment on a task / goal | `POST /tasks/:id/comments`, `POST /goals/:id/comments` |
+| Mark notifications read | `PATCH /notifications/read-all` |
 
-Cards can carry `next` chips shown after a successful confirm, and detail answers offer quick actions ("Mark it done", "Push by 3 days", "Approve it", "Schedule a 1:1", "Appreciate …"). Path placeholders such as `/team/$participant/one-on-ones` are filled in the browser and must be id-shaped.
+Cards can carry `next` chips shown after a successful confirm, and detail answers offer quick actions ("Mark it done", "Push by 3 days", "Approve it", "Schedule a 1:1", "Appreciate …"). Field types: text, textarea, date, datetime, percent, select, multiselect, checkbox (a `required` checkbox must be ticked) and rating (1–5 in half steps). `help` shows under a field; `confirmBy` / `successBy` switch the button and result text on a checkbox (Submit ↔ Save draft). Body tokens: `$key`, `$key[0]`, `$!key`, `$fy:key`, `$iso:key`, `$num:key`. Path placeholders such as `/team/$participant/one-on-ones` are filled in the browser and must be id-shaped.
 
 Privacy in the engagement answers: anonymous CXO senders are shown as "Anonymous"; peer feedback goes through `lib/privacy.js` like the Feedback screen (someone else's 360 is CMD/Super Admin only); a name outside the caller's view gets a neutral "not in your view" answer that never confirms the person exists.
 
@@ -147,7 +154,7 @@ There is no Prisma migration. If Mongo is offline, learning pauses and answers k
 Frontend: set `VITE_KCONNECT_ENABLED=false` to hide the launcher, page and route.
 
 ## Tests
-`node --test tests/unit/kconnect.*.test.js` (200 tests): NLU, engine, scoping and hierarchy, learning, analytics models, platform knowledge, chat actions, the engagement modules (`kconnect.engage.test.js`: anonymity, scope, planners) and the platform contract. `kconnect.actions.test.js` also checks that every planned request is on the client allowlist. A read-only smoke test against the live DB is described in the PR.
+`node --test tests/unit/kconnect.*.test.js` (217 tests): NLU, engine, scoping and hierarchy, learning, analytics models, platform knowledge, chat actions, the engagement modules (`kconnect.engage.test.js`: anonymity, scope, planners), self-service (`kconnect.selfservice.test.js`: date ranges, leave rules, appraisal locks/windows, feedback privacy, policy acknowledgement) and the platform contract. `kconnect.actions.test.js` also checks that every planned request is on the client allowlist. A read-only smoke test against the live DB is described in the PR.
 
 ## Staying in sync with other modules
 `coverage.js` lists every backend module (route file) and how K-Connect handles it: actions, answers, partial, todo, dependency or not-applicable. It also lists the endpoints, statuses and DB fields K-Connect depends on. `tests/unit/kconnect.contract.test.js` fails when:
