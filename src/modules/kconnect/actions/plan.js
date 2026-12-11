@@ -32,7 +32,7 @@ import { localIso, shiftDate, localToday, iso, escapeRe } from './dates.js';
 import { stripNames, trimEdges } from './detect.js';
 
 const PRIORITY_OPTIONS = ['low', 'medium', 'high', 'critical'].map((v) => ({ value: v, label: titleCase(v) }));
-const TASK_STATUS_OPTIONS = [
+export const TASK_STATUS_OPTIONS = [
   { value: 'todo', label: 'To do' },
   { value: 'in_progress', label: 'In progress' },
   { value: 'on_hold', label: 'On hold' },
@@ -42,7 +42,7 @@ const TASK_STATUS_OPTIONS = [
 const STATUS_LABEL = Object.fromEntries(TASK_STATUS_OPTIONS.map((o) => [o.value, o.label]));
 
 /** Where a goal waits, and the endpoint that moves it on — the same ones GoalsPage uses. */
-const GOAL_STAGES = {
+export const GOAL_STAGES = {
   PENDING_APPROVAL: { approve: 'activate-approve', reject: 'reject', label: 'Awaiting activation' },
   PENDING_MANAGER_REVIEW: { approve: 'approve', reject: 'reject', label: 'Manager review' },
   SUBMITTED: { approve: 'approve', reject: 'reject', label: 'Manager review' },
