@@ -14,10 +14,13 @@ export const DEFAULT_WORK_SCHEDULE = {
   workEndTime: '18:00',
   breakStartTime: '13:00',
   breakEndTime: '14:00',
+  breakDurationMinutes: 60,
+  effectiveFrom: null,
   firstHalfEndTime: '13:30',   // Cutoff time after which 1st Half is elapsed
   secondHalfEndTime: '18:00',  // Cutoff time after which 2nd Half & same-day leaves close
   workingDays: [1, 2, 3, 4, 5], // Monday (1) to Friday (5)
   holidays: [],                // Array of YYYY-MM-DD
+  holidayItems: [],
 };
 
 /**
