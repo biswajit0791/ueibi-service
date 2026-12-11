@@ -11,7 +11,8 @@
  */
 import { has, hasAll } from './parse.js';
 
-export const DOMAIN = ['goal', 'task', 'milestone', 'leave', 'wfh', 'approval', 'onboarding', 'exit', 'appraisal', 'policy', 'sales', 'support', 'risk', 'load', 'insight', 'blocked', 'onleave', 'perform', 'free', 'deliver', 'forecast', 'portfolio', 'newwork'];
+export const DOMAIN = ['goal', 'task', 'milestone', 'leave', 'wfh', 'approval', 'onboarding', 'exit', 'appraisal', 'policy', 'sales', 'support', 'risk', 'load', 'insight', 'blocked', 'onleave', 'perform', 'free', 'deliver', 'forecast', 'portfolio', 'newwork',
+  'cxo', 'feedback', 'oneonone', 'profile', 'dispute', 'event', 'appreciate', 'achievement', 'training', 'follow', 'reportcat', 'params'];
 const noDomain = (q) => !has(q, ...DOMAIN);
 
 /**
@@ -186,6 +187,55 @@ const INTENTS = [
   {
     id: 'insights.highlights',
     score: (q) => (has(q, 'insight') && !has(q, 'department') ? 0.84 : 0),
+  },
+  /* ── Engagement: CXO Connect, 360 feedback, 1:1s, profile, disputes, Hub, records ── */
+  {
+    id: 'cxo.inbox',
+    score: (q) => (has(q, 'cxo') ? 0.92 : 0),
+  },
+  {
+    id: 'feedback.mine',
+    score: (q, h) => (has(q, 'feedback') && !has(q, 'cxo') ? (h.person && !has(q, 'me') ? 0.5 : 0.9) : 0),
+  },
+  {
+    id: 'feedback.person',
+    score: (q, h) => (has(q, 'feedback') && h.person && !has(q, 'cxo') ? 0.93 : 0),
+  },
+  {
+    id: 'oneonone.list',
+    score: (q) => {
+      if (!has(q, 'oneonone')) return 0;
+      // "meeting" alone is weak: it could be anything on a calendar.
+      return q.tokens.includes('_oneonone') ? 0.92 : 0.55;
+    },
+  },
+  {
+    id: 'profile.requests',
+    score: (q) => (has(q, 'profile') ? (has(q, 'request', 'approval', 'pending', 'update') ? 0.93 : 0.6) : 0),
+  },
+  {
+    id: 'dispute.list',
+    score: (q) => (has(q, 'dispute') ? 0.9 : 0),
+  },
+  {
+    id: 'hub.events',
+    score: (q) => (has(q, 'event') && !has(q, 'leave', 'onleave') ? 0.86 : 0),
+  },
+  {
+    id: 'person.records',
+    score: (q) => (has(q, 'achievement', 'training') ? 0.87 : 0),
+  },
+  {
+    id: 'follow.list',
+    score: (q) => (has(q, 'follow') ? 0.88 : 0),
+  },
+  {
+    id: 'reports.catalog',
+    score: (q) => (has(q, 'reportcat') ? 0.9 : 0),
+  },
+  {
+    id: 'appraisal.parameters',
+    score: (q) => (has(q, 'params') ? 0.95 : 0),
   },
   /* ── Analytics: portfolio, delivery, forecasts, performance, capacity ── */
   {

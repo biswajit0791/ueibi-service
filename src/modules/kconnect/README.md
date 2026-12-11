@@ -22,7 +22,8 @@ entry in `roleHierarchy.service.js`, which the sidebar visibility needs.
 - `learning/`: the self-learning loop (described below)
 - `analytics/`: learned working profiles and the performance, availability and delivery-forecast models (pure)
 - `knowledge/`: platform knowledge trained on goals, tasks, milestones and comments
-- `actions/`: chat actions. `detect.js` parses commands, `dates.js` reads dates, `plan.js` builds confirmation cards
+- `actions/`: chat actions. `detect.js` parses commands, `dates.js` reads dates, `plan.js` builds confirmation cards for goals/tasks/leave/approvals, `engagePlan.js` for CXO Connect, 1:1s, appreciation, achievements and following, `common.js` holds the shared card helpers
+- `resolvers/engage.js`: CXO Connect, 360 feedback, 1:1s, profile change requests, disputes, Hub events, achievements & training, followed work, reports, appraisal parameters
 - `engine.js`: orchestration. `answer()` is the only entry point.
 
 ## Company lexicon (learned from live data)
@@ -70,6 +71,16 @@ Commands such as "approve all pending leaves", "reject Tanvi's leave because of 
 | Create task / goal | `POST /tasks`, `POST /goals` (caller owns the goal, `AUTO_APPROVE`, like GoalForm) |
 | Edit task | `PATCH /tasks/:id` (progress, due date, priority, owner) and `PATCH /tasks/:id/status` |
 | Edit goal | `PATCH /goals/:id` (target date, priority, `addEmployeeIds`) |
+| Approve/reject profile changes | `POST /profile/change-requests/:id/approve` (`remarks`) / `reject` (`rejectionReason`) |
+| Message leadership ("tell the CMD that…", "send an anonymous concern to management…") | `POST /cxo/messages`. Messages to colleagues are pointed to Messages |
+| Schedule a 1:1 ("book a 30 min 1:1 with my manager tomorrow at 4pm about …") | `POST /team/:employeeId/one-on-ones` (`scheduledAt` sent as an ISO time from the browser's timezone) |
+| Appreciate someone in your team | `POST /profile/:id/appreciations` (pending approval unless you are their manager or HR) |
+| Record an achievement | `POST /team/:employeeId/achievements` |
+| Follow a goal or task | `POST /followers` (the server adds the user) |
+
+Cards can carry `next` chips shown after a successful confirm, and detail answers offer quick actions ("Mark it done", "Push by 3 days", "Approve it", "Schedule a 1:1", "Appreciate …"). Path placeholders such as `/team/$participant/one-on-ones` are filled in the browser and must be id-shaped.
+
+Privacy in the engagement answers: anonymous CXO senders are shown as "Anonymous"; peer feedback goes through `lib/privacy.js` like the Feedback screen (someone else's 360 is CMD/Super Admin only); a name outside the caller's view gets a neutral "not in your view" answer that never confirms the person exists.
 
 Safety:
 - The client (`ueibi-new/src/modules/kconnect/actions.js`) only calls the endpoints listed above (method + path allowlist).
@@ -136,7 +147,7 @@ There is no Prisma migration. If Mongo is offline, learning pauses and answers k
 Frontend: set `VITE_KCONNECT_ENABLED=false` to hide the launcher, page and route.
 
 ## Tests
-`node --test tests/unit/kconnect.*.test.js` (174 tests): NLU, engine, scoping and hierarchy, learning, analytics models, platform knowledge, chat actions and the platform contract. `kconnect.actions.test.js` also checks that every planned request is on the client allowlist. A read-only smoke test against the live DB is described in the PR.
+`node --test tests/unit/kconnect.*.test.js` (200 tests): NLU, engine, scoping and hierarchy, learning, analytics models, platform knowledge, chat actions, the engagement modules (`kconnect.engage.test.js`: anonymity, scope, planners) and the platform contract. `kconnect.actions.test.js` also checks that every planned request is on the client allowlist. A read-only smoke test against the live DB is described in the PR.
 
 ## Staying in sync with other modules
 `coverage.js` lists every backend module (route file) and how K-Connect handles it: actions, answers, partial, todo, dependency or not-applicable. It also lists the endpoints, statuses and DB fields K-Connect depends on. `tests/unit/kconnect.contract.test.js` fails when:

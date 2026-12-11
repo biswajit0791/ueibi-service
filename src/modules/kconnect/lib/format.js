@@ -18,6 +18,13 @@ export const LINKS = Object.freeze({
   team: '/uer/team',
   teamMember: (id) => `/uer/team/${encodeURIComponent(id)}`,
   dashboard: '/uer/dashboard',
+  cxo: '/uer/cxo-connect',
+  feedback: '/uer/feedback',
+  hub: '/uer/hub',
+  disputes: '/uer/disputes',
+  reports: '/uer/reports',
+  profile: '/uer/profile',
+  employeeRecords: '/uer/employee-records',
 });
 
 export const OPEN_TASK_STATUSES = ['todo', 'in_progress', 'pending_on_others', 'on_hold', 'in_review', 'pending_approval'];

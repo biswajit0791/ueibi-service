@@ -18,6 +18,8 @@ export function categories(scope) {
     !leads && { key: 'me', label: 'My Performance', icon: 'chart', examples: ['How am I performing?', 'When will I be free?'] },
     leads && { key: 'actions', label: 'Do It For Me', icon: 'zap', examples: ['Approve all pending leaves', 'Approve all pending goals', 'Create a task to review the vendor contract by Friday', 'Create a goal to launch the new website by 31 March'] },
     !leads && { key: 'actions', label: 'Do It For Me', icon: 'zap', examples: ['Create a task to prepare the weekly report by Friday', 'Create a goal to finish my certification by 31 March'] },
+    { key: 'engage', label: 'People & Engagement', icon: 'award', examples: ['Schedule a 1:1 with my manager tomorrow at 4pm', 'Appreciate a teammate for their help', 'Tell leadership we need better parking', 'My 360 feedback', 'Upcoming events'] },
+    { key: 'records', label: 'Records & Reviews', icon: 'user', examples: leads ? ['Profile change requests to approve', 'Open disputes', 'What am I rated on?', 'Which reports can I run?'] : ['My achievements and trainings', 'My profile change requests', 'What am I rated on?', "What am I following?"] },
     { key: 'policy', label: 'Policies', icon: 'shield', examples: ['Policies I have not accepted', 'Show me the leave policy'] },
   ].filter(Boolean);
 }

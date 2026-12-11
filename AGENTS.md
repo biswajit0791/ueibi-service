@@ -4,7 +4,7 @@ Node/Express + Prisma (PostgreSQL), MongoDB for chat/K-Connect learning. Routes 
 
 ## Keeping K-Connect in sync
 
-K-Connect (`src/modules/kconnect`, the in-app assistant) answers questions about other modules' data. It also prepares changes in them (approve leave, create/update goals and tasks) that people confirm. Those changes go through the **same endpoints the screens use**. So when another module changes, K-Connect must follow.
+K-Connect (`src/modules/kconnect`, the in-app assistant) answers questions about other modules' data. It also prepares changes in them (approve leave/goals/profile changes, create/update goals and tasks, message leadership, schedule 1:1s, appreciate, record achievements, follow work) that people confirm. Those changes go through the **same endpoints the screens use**. So when another module changes, K-Connect must follow.
 
 **After pulling or changing any module, run:**
 
@@ -19,8 +19,8 @@ node --test tests/unit/kconnect.*.test.js
 | You change | Update in K-Connect |
 |---|---|
 | **Add a new module** (a new `src/routes/*.routes.js`) | Add it to `src/modules/kconnect/coverage.js`: `todo` if people will ask about it, `not-applicable` if not. To support it, add a resolver in `resolvers/`, words in `nlu/vocabulary.js`, an intent in `nlu/classify.js` + `engine.js` HANDLERS, examples in `resolvers/conversation.js`. Every query must be AND-ed with the caller's scope from `data/scope.js` |
-| **Rename/move/remove an endpoint** for goals, tasks or leave | `actions/plan.js` (paths and bodies), `ACTION_ENDPOINTS` in `coverage.js`, **and** the client allowlist in `ueibi-new/src/modules/kconnect/actions.js` |
-| **Change a request body / zod schema** (`src/validations/{goal,task,leave}.schema.js`) | `actions/plan.js` card `steps[].body`. The contract test validates every body K-Connect sends against these schemas |
+| **Rename/move/remove an endpoint** K-Connect sends to (goals, tasks, leave, profile change requests/appreciations, CXO messages, 1:1s, achievements, followers — see `ACTION_ENDPOINTS`) | `actions/plan.js` or `actions/engagePlan.js` (paths and bodies), `ACTION_ENDPOINTS` in `coverage.js`, **and** the client allowlist in `ueibi-new/src/modules/kconnect/actions.js` |
+| **Change a request body / zod schema** (`src/validations/{goal,task,leave,cxo,team}.schema.js`, or the profile/follower controllers) | `actions/plan.js` / `actions/engagePlan.js` card `steps[].body`. The contract test validates every body K-Connect sends against these schemas |
 | **Add/rename a status** (task, goal, leave, review) | `lib/format.js` (`OPEN_TASK_STATUSES`, `CLOSED_GOAL_STATUSES`, pills), `actions/plan.js` (`GOAL_STAGES`, `TASK_STATUS_OPTIONS`), `analytics/` if it changes "done"/"open" |
 | **Change roles, approval rules, reporting lines, role ranks** (`src/lib/roles.js`, Role Hierarchy, department heads) | `data/scope.js` (who can see whom, the rank ceiling), `actions/plan.js` `leaveItems()` / `goalItems()` (which queue and route a role uses) |
 | **Change a Prisma model K-Connect reads** (Goal, Task, LeaveRequest, TenantUser, …) | The resolver `select`s, and `SCHEMA_DEPENDENCIES` in `coverage.js` |

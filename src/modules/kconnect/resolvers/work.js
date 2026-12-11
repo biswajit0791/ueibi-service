@@ -66,6 +66,9 @@ function subjectLabel(ctx) {
 
 /* ───────────────────────────── detail ───────────────────────────── */
 
+/** Goal stages someone may approve from chat (actions/plan.js GOAL_STAGES). */
+const AWAITING_DECISION = ['PENDING_APPROVAL', 'PENDING_MANAGER_REVIEW', 'SUBMITTED', 'PENDING_HR_REVIEW'];
+
 export async function goalDetail(ctx, goalId) {
   const { clock, scope } = ctx;
   const goal = await prisma.goal.findFirst({
@@ -141,8 +144,11 @@ export async function goalDetail(ctx, goalId) {
     reply: sentences.join(' '),
     cards: [{ type: 'entity', kind: 'goal', title: goal.title, status: pill, progress, fields, sections, actions: [action('Open in Goals', LINKS.goals)] }],
     followUps: [
+      // Quick actions first: each opens a confirmation card, nothing changes until confirmed.
+      AWAITING_DECISION.includes(goal.status) ? followUp('Approve it', 'approve it', ref) : null,
       open.length ? followUp('Show its open tasks', 'show its open tasks', ref) : null,
       followUp("What's blocking it?", "what's blocking it", ref),
+      followUp('Follow this goal', 'follow it', ref),
       followUp('Upcoming milestones', 'upcoming milestones for it', ref),
     ],
     context: { type: 'goal', id: goal.id, label: goal.title },
@@ -219,6 +225,8 @@ export async function taskDetail(ctx, taskId) {
     reply: sentences.join(' '),
     cards: [{ type: 'entity', kind: 'task', title: task.title, status: pill, progress, fields, sections, actions: [action('Open Task Board', LINKS.tasks)] }],
     followUps: [
+      open && task.status !== 'pending_approval' ? followUp('Mark it done', 'mark it as done', ref) : null,
+      open && task.dueDate ? followUp('Push by 3 days', 'push it by 3 days', ref) : null,
       task.goal ? followUp('Update on its goal', `update on ${task.goal.title}`, [{ type: 'goal', id: task.goal.id }]) : null,
       followUp("What's blocking it?", "what's blocking it", ref),
       followUp('What else is due this week?', 'my tasks due this week'),

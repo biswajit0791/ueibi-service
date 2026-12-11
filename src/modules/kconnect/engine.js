@@ -34,6 +34,7 @@ import * as hr from './resolvers/hr.js';
 import * as digestR from './resolvers/digest.js';
 import * as talk from './resolvers/conversation.js';
 import * as analytics from './resolvers/analytics.js';
+import * as engage from './resolvers/engage.js';
 import { extractFeatures, nameWordSet } from './learning/features.js';
 import { blend } from './learning/model.js';
 import * as learner from './learning/learner.js';
@@ -77,6 +78,17 @@ const HANDLERS = {
   'appraisal.pendingSelf': hr.pendingSelfAppraisals,
   'policy.pending': hr.policyPending,
   'policy.find': hr.policyFind,
+  'cxo.inbox': engage.cxoInbox,
+  'feedback.mine': engage.feedbackMine,
+  'feedback.person': engage.feedbackFor,
+  'oneonone.list': engage.oneOnOnes,
+  'profile.requests': engage.profileRequests,
+  'dispute.list': engage.disputes,
+  'hub.events': engage.hubEvents,
+  'person.records': engage.personRecords,
+  'follow.list': engage.following,
+  'reports.catalog': engage.reportsCatalog,
+  'appraisal.parameters': engage.appraisalParameters,
 };
 
 const INTENT_LABELS = {
@@ -104,6 +116,15 @@ const INTENT_LABELS = {
   'project.forecast': 'Which projects will slip?',
   'team.performance': 'Who is performing best?',
   'team.availability': 'Who will be free in the next 15 days?',
+  'cxo.inbox': 'CXO Connect messages',
+  'feedback.mine': 'My 360 feedback',
+  'oneonone.list': 'My upcoming 1:1s',
+  'profile.requests': 'Profile change requests',
+  'dispute.list': 'Open disputes',
+  'hub.events': 'Upcoming company events',
+  'person.records': 'My achievements & training',
+  'follow.list': "What I'm following",
+  'appraisal.parameters': 'What am I rated on?',
 };
 
 /** Topics only people leaders can use: never suggested to others. */
@@ -328,7 +349,7 @@ export async function answer({ user, text, refs = [], context = null, tzOffset =
 
   let result;
   try {
-    if (ctx.ambiguousPeople && !ctx.person && ['person.summary', 'leave.balance', 'exit', 'onboarding', 'task.list', 'goal.list', 'appraisal', 'team.performance', 'team.availability'].includes(intent)) {
+    if (ctx.ambiguousPeople && !ctx.person && ['person.summary', 'leave.balance', 'exit', 'onboarding', 'task.list', 'goal.list', 'appraisal', 'team.performance', 'team.availability', 'feedback.person', 'oneonone.list', 'person.records'].includes(intent)) {
       result = shape({
         reply: 'I found more than one person with that name. Who did you mean?',
         followUps: ctx.ambiguousPeople.map((p) => followUp(`${p.label}${p.sub ? ` · ${truncate(p.sub, 20)}` : ''}`, ctx.q.raw, [{ type: 'person', id: p.id }])),
