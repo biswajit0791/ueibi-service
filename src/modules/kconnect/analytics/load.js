@@ -103,6 +103,11 @@ export async function loadHistoryFor(ctx, ownerIds) {
   return (await loadWork(ctx, ownerIds)).done;
 }
 
+/** After a change made through K-Connect: the next answer reads fresh data. */
+export function forgetTenantWork(tenantId) {
+  cache.deletePrefix(`${tenantId}:`);
+}
+
 export function _clearAnalyticsCache() {
   cache.clear();
 }

@@ -506,7 +506,7 @@ export async function delivery(ctx) {
     if (delivered.length) parts.push(`**${delivered.length}** already delivered`);
     reply = `${parts.join(', and ')}.`;
     if (items.length) {
-      if (onTrack) reply += ` ${onTrack === items.length ? (items.length === 1 ? 'It looks' : 'All look') : `${onTrack} look`} on track.`;
+      if (onTrack) reply += ` ${onTrack === items.length ? (items.length === 1 ? 'It looks' : 'All look') : `${onTrack} ${onTrack === 1 ? 'looks' : 'look'}`} on track.`;
       if (slipping.length) {
         const s = slipping[0];
         reply += ` **${truncate(s.g.title, 40)}** ${s.f.status === 'late' ? `is likely to slip by ~${s.f.slip} working ${s.f.slip === 1 ? 'day' : 'days'}` : s.f.status === 'overdue' ? 'is already overdue' : 'is at risk'}${slipping.length > 1 ? ` (and ${slipping.length - 1} more)` : ''}.`;

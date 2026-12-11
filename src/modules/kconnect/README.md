@@ -13,6 +13,7 @@ entry in `roleHierarchy.service.js`, which the sidebar visibility needs.
 | POST | `/api/kconnect/feedback` | `{ answerId, helpful }`, the 👍/👎 learning signal |
 | GET | `/api/kconnect/insights?tzOffset=` | What has been learned, for every member, filtered by rank and scope |
 | DELETE | `/api/kconnect/learning` | Forget the tenant's lessons (SUPER_ADMIN, ADMIN, CMD) |
+| POST | `/api/kconnect/refresh` | After a confirmed chat action: drop the tenant's short-lived caches |
 
 ## Layout
 - `nlu/`: parse → concepts → intent scoring, with typo tolerance and fuzzy title matching
@@ -21,6 +22,7 @@ entry in `roleHierarchy.service.js`, which the sidebar visibility needs.
 - `learning/`: the self-learning loop (described below)
 - `analytics/`: learned working profiles and the performance, availability and delivery-forecast models (pure)
 - `knowledge/`: platform knowledge trained on goals, tasks, milestones and comments
+- `actions/`: chat actions. `detect.js` parses commands, `dates.js` reads dates, `plan.js` builds confirmation cards
 - `engine.js`: orchestration. `answer()` is the only entry point.
 
 ## Company lexicon (learned from live data)
@@ -54,6 +56,30 @@ Retrained every `KCONNECT_KNOWLEDGE_TTL_MS` from goal and task titles, descripti
 - typo correction toward the company's own vocabulary
 
 Colleague names and numbers are dropped, and text stays in memory only.
+
+## Chat actions (`actions/`)
+Commands such as "approve all pending leaves", "reject Tanvi's leave because of the release", "mark the KYC task as done", "set progress of X to 60%", "push X by 3 days", "reassign X to Karthik", "create a task … for Rohan by Friday", "create a goal "…" for Arjun and Karthik by 31 March" and "add Karthik to the X goal".
+
+**K-Connect never writes.** The engine spots a sentence that starts with an instruction (`detect.js`). The planner (`plan.js`) then finds the records within the caller's scope (same rules as answers, including the rank ceiling) and returns an `action` card. The card holds editable fields and the exact request(s) to send. On **Confirm**, the browser calls the same endpoints the screens use, with the person's own session. So permissions, leave balances, weightage gates, workflow states, audit logs and notifications all apply unchanged.
+
+| Command | Endpoint (same as the screen) |
+|---|---|
+| Approve/reject leave & WFH | `PATCH /leaves/:id/admin/…` for HR, Admin, CMD and Super Admin; `PATCH /leaves/:id/manager/…` for managers |
+| Approve/reject goal | `POST /goals/:id/activate-approve`, `/approve`, `/hr-approve` (by stage); `/reject` or `/hr-reject` |
+| Approve/reject task sign-off | `POST /tasks/:id/review/approve\|reject` |
+| Create task / goal | `POST /tasks`, `POST /goals` (caller owns the goal, `AUTO_APPROVE`, like GoalForm) |
+| Edit task | `PATCH /tasks/:id` (progress, due date, priority, owner) and `PATCH /tasks/:id/status` |
+| Edit goal | `PATCH /goals/:id` (target date, priority, `addEmployeeIds`) |
+
+Safety:
+- The client (`ueibi-new/src/modules/kconnect/actions.js`) only calls the endpoints listed above (method + path allowlist).
+- Fields the person didn't change are never sent.
+- Rejections require a reason.
+- Bulk cards list every record with a checkbox, and each record's result (including refusals) is shown.
+- A confirmed or cancelled card can't be re-run, even after a reload.
+- Goal status and progress can't be set directly: they come from tasks and reviews, as on the screen.
+- Employees can't reassign work.
+- A command that only *sounds* like one ("update me on…", "give me…", "how do I approve…") is still answered as a question.
 
 ## Hierarchy
 - **Rank ceiling** (`data/scope.js`, `KCONNECT_RANK_CEILING`): K-Connect never answers about people ranked above the asker in Role Hierarchy (custom ranks respected). For example, an Admin or HR never sees the CMD's goals, tasks, performance or availability through the assistant. Work the asker is personally part of stays visible.
@@ -101,6 +127,8 @@ There is no Prisma migration. If Mongo is offline, learning pauses and answers k
 | `KCONNECT_LEARN_MODEL_TTL_MS` | `300000` | How long a tenant model is kept before it is reloaded |
 | `KCONNECT_SELF_TRAIN_WEIGHT` | `0.2` | Weight of self-training lessons (0 turns it off) |
 | `KCONNECT_RANK_CEILING` | `true` | Hide people ranked above the asker |
+| `KCONNECT_ACTIONS` | `true` | Chat actions (`false` answers commands as questions) |
+| `KCONNECT_ACTION_BATCH_LIMIT` | `25` | Most records one confirmation card offers |
 | `KCONNECT_KNOWLEDGE_TTL_MS` | `900000` | How often platform knowledge is retrained |
 | `KCONNECT_PERFORMANCE_DAYS` / `KCONNECT_PACE_DAYS` | `90` / `180` | History used for scores and pace learning |
 | `KCONNECT_AVAILABILITY_DAYS` | `15` | Default "who will be free" window |
@@ -108,4 +136,4 @@ There is no Prisma migration. If Mongo is offline, learning pauses and answers k
 Frontend: set `VITE_KCONNECT_ENABLED=false` to hide the launcher, page and route.
 
 ## Tests
-`node --test tests/unit/kconnect.*.test.js` (153 tests): NLU, engine, scoping and hierarchy, learning, analytics models and platform knowledge. A read-only smoke test against the live DB is described in the PR.
+`node --test tests/unit/kconnect.*.test.js` (168 tests): NLU, engine, scoping and hierarchy, learning, analytics models, platform knowledge and chat actions. `kconnect.actions.test.js` also checks that every planned request is on the client allowlist. A read-only smoke test against the live DB is described in the PR.
