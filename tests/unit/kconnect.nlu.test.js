@@ -11,6 +11,10 @@ const top = (text, hints) => classify(parseQuestion(text), hints)[0]?.id;
 // [question, expected intent, hints?]
 const CASES = [
   ['hi', 'smalltalk.greeting'],
+  ['who is in my team', 'team.members'],
+  ['who reports to me', 'team.members'],
+  ['show my team members', 'team.members'],
+  ['list my direct reports', 'team.members'],
   ['my cxo messages', 'cxo.inbox'],
   ['any messages to leadership pending?', 'cxo.inbox'],
   ['show my 360 feedback', 'feedback.mine'],
