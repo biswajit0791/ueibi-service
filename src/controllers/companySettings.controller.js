@@ -14,6 +14,18 @@ const THEME_EDITOR_ROLES = ['SUPER_ADMIN', 'ADMIN', 'HR'];
 function presentSettings(settings, tenant) {
   const fy = getTenantFinancialYear(settings);
   const logoUrl = settings.logoUrl || tenant?.logoUrl || settings.theme?.logoUrl || null;
+  const rawWh = settings.workingHours && typeof settings.workingHours === 'object'
+    ? { ...DEFAULT_WORK_SCHEDULE, ...settings.workingHours }
+    : { ...DEFAULT_WORK_SCHEDULE };
+  if ((!Array.isArray(rawWh.holidayItems) || rawWh.holidayItems.length === 0) && Array.isArray(rawWh.holidays) && rawWh.holidays.length > 0) {
+    rawWh.holidayItems = rawWh.holidays.map((date, idx) => ({
+      id: `hol-${date}-${idx}`,
+      name: 'Company Holiday',
+      date,
+      description: '',
+      isActive: true,
+    }));
+  }
   return {
     milestoneWatcherDomains: settings.milestoneWatcherDomains,
     milestoneRequireApproval: settings.milestoneRequireApproval,
@@ -25,7 +37,7 @@ function presentSettings(settings, tenant) {
     milestoneAlertBody: settings.milestoneAlertBody,
     theme: settings.theme ? { ...settings.theme, logoUrl: settings.theme.logoUrl || logoUrl } : (logoUrl ? { logoUrl } : null),
     logoUrl,
-    workingHours: settings.workingHours || DEFAULT_WORK_SCHEDULE,
+    workingHours: rawWh,
     financialYearStartMonth: settings.financialYearStartMonth || 4,
     financialYearStartDay: settings.financialYearStartDay || 1,
     annualReleaseLimit: settings.annualReleaseLimit ?? 10,
@@ -113,6 +125,24 @@ export async function patchSettings(req, res, next) {
       return res.status(403).json({ error: 'Only Super Admin, Admin or HR can change the company appearance.' });
     }
 
+    let mergedWorkingHours = workingHours;
+    if (workingHours && typeof workingHours === 'object') {
+      const currentSettings = await getCompanySettings(req.tenantId);
+      const existingWh = (currentSettings.workingHours && typeof currentSettings.workingHours === 'object')
+        ? currentSettings.workingHours
+        : {};
+      mergedWorkingHours = { ...DEFAULT_WORK_SCHEDULE, ...existingWh, ...workingHours };
+      if (Array.isArray(workingHours.holidayItems)) {
+        mergedWorkingHours.holidays = Array.from(
+          new Set(
+            workingHours.holidayItems
+              .filter((h) => h && h.isActive !== false && h.date)
+              .map((h) => h.date)
+          )
+        );
+      }
+    }
+
     const updated = await updateCompanySettings(req.tenantId, {
       milestoneWatcherDomains: milestoneWatcherDomains?.map(normaliseDomain),
       milestoneRequireApproval,
@@ -124,7 +154,7 @@ export async function patchSettings(req, res, next) {
       milestoneAlertBody,
       financialYearStartMonth,
       financialYearStartDay,
-      workingHours,
+      workingHours: mergedWorkingHours,
       logoUrl,
       annualReleaseLimit,
       allowEmployeeLicenseRelease,

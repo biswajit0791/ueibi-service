@@ -81,16 +81,37 @@ export const themeSchema = z.object({
   }
 });
 
+const holidayItemSchema = z.object({
+  id: z.string().trim().min(1).max(64),
+  name: z.string().trim().min(1, 'Holiday name is required').max(120),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Invalid date (YYYY-MM-DD)'),
+  description: z.string().trim().max(300).optional().default(''),
+  isActive: z.boolean().default(true),
+});
+
+const wfhMetaSchema = z.object({
+  policyName: z.string().trim().max(120).optional(),
+  policyCode: z.string().trim().max(40).optional(),
+  description: z.string().trim().max(300).optional(),
+  frequency: z.enum(['WEEK', 'MONTH', 'YEAR', 'ANNUAL']).optional(),
+  carryForwardAllowed: z.boolean().optional(),
+  requiresDocument: z.boolean().optional(),
+});
+
 export const workingHoursSchema = z.object({
-  timezone: z.string().trim().min(1).default('Asia/Kolkata'),
-  workStartTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Invalid time format (HH:MM)').default('09:00'),
-  workEndTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Invalid time format (HH:MM)').default('18:00'),
-  breakStartTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Invalid time format (HH:MM)').default('13:00'),
-  breakEndTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Invalid time format (HH:MM)').default('14:00'),
-  firstHalfEndTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Invalid time format (HH:MM)').default('13:30'),
-  secondHalfEndTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Invalid time format (HH:MM)').default('18:00'),
-  workingDays: z.array(z.number().int().min(0).max(6)).default([1, 2, 3, 4, 5]),
-  holidays: z.array(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).default([]),
+  timezone: z.string().trim().min(1).optional(),
+  workStartTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Invalid time format (HH:MM)').optional(),
+  workEndTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Invalid time format (HH:MM)').optional(),
+  breakStartTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Invalid time format (HH:MM)').optional(),
+  breakEndTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Invalid time format (HH:MM)').optional(),
+  breakDurationMinutes: z.coerce.number().int().min(0).max(480).optional(),
+  effectiveFrom: z.union([z.literal(''), z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Invalid date (YYYY-MM-DD)')]).nullable().optional(),
+  firstHalfEndTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Invalid time format (HH:MM)').optional(),
+  secondHalfEndTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Invalid time format (HH:MM)').optional(),
+  workingDays: z.array(z.number().int().min(0).max(6)).optional(),
+  holidays: z.array(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).optional(),
+  holidayItems: z.array(holidayItemSchema).max(200).optional(),
+  wfhMeta: wfhMetaSchema.optional(),
 }).partial();
 
 export const updateCompanySettingsSchema = z.object({
