@@ -5,6 +5,7 @@ import { parseCookies } from './cookies.js';
 import { prisma } from './prisma.js';
 import { registerChatHandlers, handleChatDisconnect } from '../services/chatSocket.service.js';
 import { registerCxoSocketHandlers, handleCxoDisconnect } from '../services/cxoSocket.service.js';
+import { registerKConnectHandlers } from '../modules/kconnect/kconnectSocket.service.js';
 import {
   registerSocketConnection,
   unregisterSocketConnection,
@@ -258,6 +259,7 @@ export function initSocket(server) {
 
     registerChatHandlers(socket, { tenantId: authTenantId, userId: authUserId });
     registerCxoSocketHandlers(socket, { tenantId: authTenantId, userId: authUserId });
+    registerKConnectHandlers(socket, { tenantId: authTenantId, userId: authUserId });
 
     socket.on('disconnect', () => {
       unregisterSocketConnection(socket.id);

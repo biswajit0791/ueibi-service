@@ -1003,9 +1003,18 @@ export async function submitSectionOrModificationWorkflow({
 
   const tenantId = req.tenantId;
   const actorId = req.user.id;
-  const actorName = req.user.name || req.user.email || 'User';
-  const actorRole = String(req.user.role || 'EMPLOYEE').toUpperCase();
+  // Verify authenticated actor's actual database role (never trust client-supplied role labels)
+  const dbActor = await prisma.tenantUser.findFirst({
+    where: { id: actorId, tenantId, isDeleted: false },
+    select: { id: true, name: true, email: true, role: true, managerId: true, department: true },
+  });
+  if (!dbActor) {
+    throw Object.assign(new Error('Authenticated user record not found.'), { statusCode: 403 });
+  }
+  const actorName = dbActor.name || dbActor.email || req.user.name || 'User';
+  const actorRole = String(dbActor.role || 'EMPLOYEE').toUpperCase();
   const isSelf = actorId === targetUser.id;
+  const isSuperAdminSelf = isSelf && actorRole === 'SUPER_ADMIN';
   const normalizedAction = ['CREATE', 'UPDATE', 'DELETE'].includes(action) ? action : 'UPDATE';
 
   // Authorization check
@@ -1069,7 +1078,7 @@ export async function submitSectionOrModificationWorkflow({
   let submissionType = 'INITIAL_SUBMISSION';
   let resolvedParentId = null;
 
-  if (isSelf) {
+  if (isSelf && !isSuperAdminSelf) {
     if (section === 'current_employment') {
       throw Object.assign(new Error('Current employment details are managed by HR.'), {
         statusCode: 403,
@@ -1103,9 +1112,11 @@ export async function submitSectionOrModificationWorkflow({
         }
       }
     }
-  } else {
+  } else if (!isSelf && !isSuperAdminSelf) {
     // Authorized HR / Admin initiating modification on employee's profile
     submissionType = 'HR_MODIFICATION';
+  } else if (isSuperAdminSelf) {
+    submissionType = 'SUPER_ADMIN_DIRECT_SAVE';
   }
 
   const existingChild = await loadExistingChildRecord(section, entityId, targetUser.id, tenantId);
@@ -1126,32 +1137,42 @@ export async function submitSectionOrModificationWorkflow({
     throw Object.assign(new Error('No changes detected compared to current official information.'), { statusCode: 400 });
   }
 
-  // Dynamic Role Hierarchy Approver Resolution
-  const approverResolution = await resolveNextApproverForProfileSubmission({
-    tenantId,
-    targetUser,
-    submittedByUser: { id: actorId, name: actorName, role: actorRole, managerId: req.user.managerId, department: req.user.department },
-  });
+  // Dynamic Role Hierarchy Approver Resolution (bypassed for SUPER_ADMIN self-profile)
+  let approverResolution = null;
+  let canAutoApplyTopAuthority = false;
+  if (!isSuperAdminSelf) {
+    approverResolution = await resolveNextApproverForProfileSubmission({
+      tenantId,
+      targetUser,
+      submittedByUser: {
+        id: actorId,
+        name: actorName,
+        role: actorRole,
+        managerId: dbActor.managerId,
+        department: dbActor.department,
+      },
+    });
 
-  const actorRank = getRoleRank(actorRole, approverResolution.policy?.customRoleRanks);
-  const canAutoApplyTopAuthority =
-    !isSelf &&
-    actorRole === 'SUPER_ADMIN' &&
-    !approverResolution.policy?.requirePeerApprovalForSuperAdmin &&
-    (!approverResolution.primaryApprover || approverResolution.primaryApprover.rank <= actorRank);
+    const actorRank = getRoleRank(actorRole, approverResolution.policy?.customRoleRanks);
+    canAutoApplyTopAuthority =
+      !isSelf &&
+      actorRole === 'SUPER_ADMIN' &&
+      !approverResolution.policy?.requirePeerApprovalForSuperAdmin &&
+      (!approverResolution.primaryApprover || approverResolution.primaryApprover.rank <= actorRank);
 
-  // If acting user IS HR/Admin modifying an approved/existing section (or self) and higher authority is required, ensure an approver exists
-  if (isSelf && !approverResolution.primaryApprover) {
-    throw Object.assign(
-      new Error('No higher-level authorized approver is available in your Role Hierarchy to review this submission.'),
-      { statusCode: 403, code: 'NO_HIGHER_APPROVER_AVAILABLE' }
-    );
-  }
-  if (!isSelf && !canAutoApplyTopAuthority && !approverResolution.primaryApprover) {
-    throw Object.assign(
-      new Error('No higher-level authorized approver is configured in Role Hierarchy for this HR modification.'),
-      { statusCode: 403, code: 'NO_HIGHER_APPROVER_AVAILABLE' }
-    );
+    // If acting user IS HR/Admin modifying an approved/existing section (or self) and higher authority is required, ensure an approver exists
+    if (isSelf && !approverResolution.primaryApprover) {
+      throw Object.assign(
+        new Error('No higher-level authorized approver is available in your Role Hierarchy to review this submission.'),
+        { statusCode: 403, code: 'NO_HIGHER_APPROVER_AVAILABLE' }
+      );
+    }
+    if (!isSelf && !canAutoApplyTopAuthority && !approverResolution.primaryApprover) {
+      throw Object.assign(
+        new Error('No higher-level authorized approver is configured in Role Hierarchy for this HR modification.'),
+        { statusCode: 403, code: 'NO_HIGHER_APPROVER_AVAILABLE' }
+      );
+    }
   }
 
   const now = new Date();
@@ -1161,6 +1182,98 @@ export async function submitSectionOrModificationWorkflow({
 
   try {
     const txResult = await prisma.$transaction(async (tx) => {
+      // SUPER_ADMIN completing or editing their own profile: save directly without approval request or notification
+      if (isSuperAdminSelf) {
+        await applyApprovedSectionPayloadTx(tx, {
+          tenantId,
+          empId: targetUser.id,
+          employee: targetUser,
+          section,
+          action: normalizedAction,
+          entityId,
+          newValues,
+          approverId: actorId,
+          approverName: actorName,
+          now,
+        });
+
+        const freshUser = await tx.tenantUser.findUnique({ where: { id: targetUser.id }, select: { pageApprovals: true } });
+        const pageApprovals = freshUser?.pageApprovals && typeof freshUser.pageApprovals === 'object' ? { ...freshUser.pageApprovals } : {};
+        const sectionsMap = pageApprovals.sections && typeof pageApprovals.sections === 'object' ? { ...pageApprovals.sections } : {};
+        sectionsMap[section] = {
+          approved: true,
+          approvedById: actorId,
+          approvedByName: actorName,
+          approvedByRole: actorRole,
+          approvedAt: now.toISOString(),
+        };
+        pageApprovals.sections = sectionsMap;
+
+        await tx.tenantUser.update({
+          where: { id: targetUser.id },
+          data: {
+            pageApprovals,
+            profileApprovedById: actorId,
+            profileApprovedByName: actorName,
+            profileApprovedAt: now,
+          },
+        });
+
+        await tx.profileSectionState.upsert({
+          where: { tenantId_employeeId_sectionKey: { tenantId, employeeId: targetUser.id, sectionKey: section } },
+          create: {
+            tenantId,
+            employeeId: targetUser.id,
+            sectionKey: section,
+            status: 'APPROVED',
+            hasUsedInitialSubmission: true,
+            resubmissionAllowed: false,
+            submittedById: actorId,
+            submittedByRole: actorRole,
+            submittedAt: now,
+            approvedById: actorId,
+            approvedByName: actorName,
+            approvedByRole: actorRole,
+            approvedAt: now,
+            version: nextVersion,
+          },
+          update: {
+            status: 'APPROVED',
+            hasUsedInitialSubmission: true,
+            resubmissionAllowed: false,
+            submittedById: actorId,
+            submittedByRole: actorRole,
+            submittedAt: now,
+            approvedById: actorId,
+            approvedByName: actorName,
+            approvedByRole: actorRole,
+            approvedAt: now,
+            version: nextVersion,
+          },
+        });
+
+        await tx.profileAuditLog.create({
+          data: {
+            tenantId,
+            employeeId: targetUser.id,
+            sectionKey: section,
+            action: 'SUPER_ADMIN_SELF_SAVED',
+            actorId,
+            actorName,
+            actorRole,
+            approverId: actorId,
+            approverName: actorName,
+            approverRole: actorRole,
+            previousData: oldValues,
+            newData: newValues,
+            remarks: remarks || 'Saved directly by SUPER_ADMIN without approval workflow',
+            version: nextVersion,
+          },
+        });
+
+        return { request: null, autoApplied: true, selfSaved: true, notifyRecipientIds: [] };
+      }
+
       // Auto-apply only for top SUPER_ADMIN modifying ANOTHER employee when no higher rank exists
       if (canAutoApplyTopAuthority) {
         await applyApprovedSectionPayloadTx(tx, {
@@ -1423,13 +1536,15 @@ export async function submitSectionOrModificationWorkflow({
 
     try {
       emitToTenant(tenantId, 'profile_change_request_updated', {
-        id: txResult.request.id,
+        id: txResult.request?.id || null,
         employeeId: targetUser.id,
         section,
-        status: txResult.request.status,
+        status: txResult.request?.status || 'APPROVED',
       });
-      for (const rid of txResult.notifyRecipientIds) {
-        emitToUser(rid, 'notification', { type: 'PROFILE_CHANGE_REQUESTED', entityId: txResult.request.id });
+      if (txResult.request) {
+        for (const rid of txResult.notifyRecipientIds) {
+          emitToUser(rid, 'notification', { type: 'PROFILE_CHANGE_REQUESTED', entityId: txResult.request.id });
+        }
       }
       if (!txResult.autoApplied && txResult.notifyRecipientIds.length > 0) {
         const approvers = await prisma.tenantUser.findMany({

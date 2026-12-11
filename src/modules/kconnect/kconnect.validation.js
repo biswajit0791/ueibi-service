@@ -11,7 +11,7 @@ export const askSchema = z.object({
   context: z.object({ type: refType, id }).nullish(),
   tzOffset,
   source: z.enum(['typed', 'chip', 'welcome']).default('typed'),
-  replyTo: z.string().uuid().nullish(),
+  replyTo: z.string().trim().max(64).nullish(),
 });
 
 export const feedbackSchema = z.object({
